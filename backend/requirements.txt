@@ -1,0 +1,5 @@
+Flask>=3.1,<4
+flask-cors>=5.0,<6
+Pillow>=11,<12
+numpy>=2.0,<3
+onnxruntime>=1.20,<2
