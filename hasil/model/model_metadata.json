@@ -1,0 +1,28 @@
+{
+  "model_architecture": "efficientnetb0",
+  "input_size": [
+    224,
+    224,
+    3
+  ],
+  "class_names": [
+    "Bacterial_Spot",
+    "Cercospora_Leaf_Spot",
+    "Curl_Virus",
+    "Healthy_Leaf",
+    "Non_Leaf",
+    "Nutrition_Deficiency",
+    "Powdery_Mildew"
+  ],
+  "label_map": {
+    "Bacterial_Spot": 0,
+    "Cercospora_Leaf_Spot": 1,
+    "Curl_Virus": 2,
+    "Healthy_Leaf": 3,
+    "Non_Leaf": 4,
+    "Nutrition_Deficiency": 5,
+    "Powdery_Mildew": 6
+  },
+  "confidence_threshold": 0.65,
+  "reject_class": "Non_Leaf"
+}

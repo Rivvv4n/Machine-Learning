@@ -1,74 +1,55 @@
-# Deteksi Daun Cabai
+# Deteksi Daun Cabai (CabaiSehat)
 
-Frontend React/Vite dan backend Flask untuk mengunggah foto daun dan mendapatkan prediksi kelas kondisi daun.
+Frontend React/Vite dan backend Flask untuk mengunggah foto atau mengambil gambar langsung dari **kamera** guna mendeteksi kondisi/penyakit daun cabai menggunakan model **EfficientNetB0** (`.keras`), lengkap dengan **saran pengobatan & penanganan berbasis literatur ilmiah (Jurnal & E-Book Kementerian Pertanian/Balitsa)**.
 
-Struktur mengikuti pola folder praktikum:
+## Struktur Folder
 
 ```text
-backend/
-  app.py
-  requirements.txt
-  venv/
-frontend/
-  src/
-  index.html
-  package.json
-  vite.config.js
+Machine-Learning/
+├── backend/
+│   ├── app.py
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   ├── index.html
+│   ├── package.json
+│   └── vite.config.js
+└── hasil/
+    └── model/
+        ├── model_daun_cabai_final.keras
+        ├── model_metadata.json
+        └── label_map_lokal.json
 ```
 
 ## Jalankan di Windows
 
-Terminal 1 - backend:
+Terminal 1 — Backend Flask (`http://127.0.0.1:5000`):
 ```powershell
-cd backend
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+cd Machine-Learning\backend
 python app.py
 ```
 
-Terminal 2 - frontend:
+Terminal 2 — Frontend Vite (`http://127.0.0.1:5173`):
 ```powershell
-cd frontend
+cd Machine-Learning\frontend
 npm install
 npm run dev
 ```
 
-Buka **http://127.0.0.1:5173**. Backend Flask tersedia di **http://127.0.0.1:5000**.
+Buka **http://127.0.0.1:5173** di browser.
 
-## Pasang model
+## Konfigurasi Model
 
-Letakkan model ONNX pada path berikut:
-
-```text
-hasil/
-└── model/
-    └── daun_cabai.onnx
-```
-
-Model menerima gambar berukuran 224 x 224, format tensor `NCHW`, tipe `float32`, dan piksel bernilai `0-1`. Urutan keluaran harus sama dengan daftar kelas berikut secara default:
-
-```text
-Sehat, Layu, Bercak, Kering
-```
-
-Urutan kelas dapat disesuaikan melalui `hasil/model/classes.json`:
-
-```json
-{
-  "classes": ["Sehat", "Layu", "Bercak", "Kering"],
-  "input_size": [224, 224]
-}
-```
-
-Tanpa artefak model, website tetap dapat dijalankan tetapi endpoint prediksi mengembalikan status belum siap (503), bukan hasil simulasi.
-
-## Struktur
-
-```text
-backend/       Flask dan integrasi model ONNX
-frontend/      React, Vite, dan UI
-backend/app.py  Entry point Flask
-```
+Backend secara otomatis membaca artefak di `hasil/model/`:
+- `model_daun_cabai_final.keras` — Model Keras v3 EfficientNetB0 (`keras 3.15+`, input `224x224x3` RGB `float32` skala `0-255`, layer `Rescaling` & `Normalization` bawaan di dalam model, output `Softmax` 7 kelas).
+- `model_metadata.json` — Metadata arsitektur (`model_architecture: "efficientnetb0"`), ukuran input (`input_size: [224, 224, 3]`), ambang keyakinan (`confidence_threshold: 0.65`), dan kelas penolakan (`reject_class: "Non_Leaf"`).
+- `label_map_lokal.json` — Daftar 7 kelas deteksi:
+  1. `Bacterial_Spot` (Bercak Bakteri)
+  2. `Cercospora_Leaf_Spot` (Bercak Daun Cercospora)
+  3. `Curl_Virus` (Virus Keriting)
+  4. `Healthy_Leaf` (Daun Sehat)
+  5. `Non_Leaf` (Bukan Daun Cabai)
+  6. `Nutrition_Deficiency` (Defisiensi Nutrisi)
+  7. `Powdery_Mildew` (Embun Tepung)
 
 Prediksi adalah indikasi model untuk mendukung pengamatan lapangan, bukan diagnosis final.
