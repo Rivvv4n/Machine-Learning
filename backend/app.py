@@ -313,6 +313,7 @@ model_path_loaded: Path | None = None
 class_names: list[str] = DEFAULT_CLASSES.copy()
 input_size: tuple[int, int] = (224, 224)
 confidence_threshold: float = 0.65
+top2_margin_threshold: float = 10.0
 reject_class: str = "Non_Leaf"
 model_metrics: dict = {}
 _artifact_signature: tuple | None = None
@@ -430,7 +431,8 @@ def ensure_model_up_to_date() -> None:
 
 def load_model() -> None:
     global model, model_error, model_architecture, model_name, model_path_loaded
-    global class_names, input_size, confidence_threshold, reject_class, model_metrics
+    global class_names, input_size, confidence_threshold, top2_margin_threshold
+    global reject_class, model_metrics
     global _artifact_signature
 
     model_filename = DEFAULT_MODEL_FILENAME
@@ -452,6 +454,9 @@ def load_model() -> None:
             raw_size = cfg.get("input_size", cfg.get("img_size", [224, 224, 3]))
             input_size = parse_input_size(raw_size)
             confidence_threshold = float(cfg.get("confidence_threshold", 0.65))
+            top2_margin_threshold = float(cfg.get("top2_margin_threshold", 10.0))
+            if not np.isfinite(top2_margin_threshold) or not 0 <= top2_margin_threshold <= 100:
+                raise ValueError("top2_margin_threshold harus berada di antara 0 dan 100.")
             reject_class = str(cfg.get("reject_class", "Non_Leaf"))
             model_metrics = cfg.get("metrics", {}) if isinstance(cfg.get("metrics"), dict) else {}
         except Exception as cfg_err:
@@ -549,6 +554,7 @@ def health():
         "num_classes": len(class_names),
         "input_size": [input_size[0], input_size[1], 3],
         "confidence_threshold": confidence_threshold,
+        "top2_margin_threshold": top2_margin_threshold,
         "reject_class": reject_class,
         "metrics": model_metrics,
     })
@@ -612,6 +618,14 @@ def predict():
     ]
     ranked.sort(key=lambda item: item["probability"], reverse=True)
 
+    top_two_margin = (
+        round(ranked[0]["probability"] - ranked[1]["probability"], 2)
+        if len(ranked) > 1
+        else None
+    )
+    is_ambiguous = (
+        top_two_margin is not None and top_two_margin <= top2_margin_threshold
+    )
     is_non_leaf = raw_label == reject_class
     below_threshold = (not is_non_leaf) and (probability < confidence_threshold)
     prediction_status = (
@@ -626,6 +640,9 @@ def predict():
         "raw_label": raw_label,
         "label": display_label,
         "probability": round(probability * 100, 2),
+        "is_ambiguous": is_ambiguous,
+        "top_two_margin": top_two_margin,
+        "top2_margin_threshold": top2_margin_threshold,
         "confidence_threshold": round(confidence_threshold * 100, 2),
         "below_threshold": below_threshold,
         "is_non_leaf": is_non_leaf,

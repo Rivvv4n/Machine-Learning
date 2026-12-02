@@ -24,5 +24,7 @@
     "Powdery_Mildew": 6
   },
   "confidence_threshold": 0.65,
+  "top2_margin_threshold": 10,
+  "metrics": {},
   "reject_class": "Non_Leaf"
 }

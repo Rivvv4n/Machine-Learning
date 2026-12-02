@@ -1493,6 +1493,326 @@ h1 span {
   }
 }
 
+.app-layout {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 226px minmax(0, 1fr);
+}
+
+.app-sidebar {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 15px 18px;
+  border-right: 1px solid #e3e9df;
+  background: #fbfcf9;
+}
+
+.sidebar-caption {
+  margin: 10px 9px 10px;
+  color: #a0aa9f;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+}
+
+.sidebar-nav {
+  display: grid;
+  gap: 5px;
+}
+
+.sidebar-link {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #68766b;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 700;
+  transition: background .16s ease, color .16s ease;
+}
+
+.sidebar-link:hover,
+.sidebar-link.active {
+  background: #edf6e8;
+  color: var(--green);
+}
+
+.sidebar-footer {
+  margin: auto 8px 0;
+  color: #98a398;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.page-shell {
+  width: 100%;
+  min-width: 0;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 clamp(20px, 4vw, 48px);
+}
+
+.evaluation-page {
+  padding-top: 37px;
+}
+
+.evaluation-heading {
+  margin-bottom: 22px;
+}
+
+.evaluation-eyebrow {
+  color: var(--green);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+}
+
+.evaluation-heading h1 {
+  margin: 10px 0 8px;
+  font-size: clamp(30px, 4vw, 40px);
+  letter-spacing: -1.7px;
+}
+
+.evaluation-heading p,
+.evaluation-caption {
+  color: #758276;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.evaluation-heading p {
+  max-width: 670px;
+  margin-bottom: 0;
+}
+
+.evaluation-notice {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid #e7dec7;
+  border-radius: 10px;
+  background: #fffaf0;
+  color: #806b43;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.evaluation-card {
+  min-width: 0;
+  margin-bottom: 16px;
+  padding: 19px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #fff;
+  box-shadow: 0 5px 18px rgba(38, 56, 46, .025);
+}
+
+.evaluation-card h3 {
+  margin: 0 0 12px;
+  color: #334538;
+  font-family: Manrope, sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.evaluation-empty {
+  margin: 0;
+  padding: 18px 12px;
+  border: 1px dashed #dce5d8;
+  border-radius: 9px;
+  color: #8a968a;
+  text-align: center;
+  font-size: 11px;
+}
+
+.evaluation-caption {
+  margin: -5px 0 12px;
+  font-size: 10px;
+}
+
+.confusion-matrix-scroll,
+.per-class-scroll {
+  overflow-x: auto;
+}
+
+.confusion-matrix,
+.per-class-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: #526252;
+  font-size: 10px;
+}
+
+.confusion-matrix {
+  min-width: 670px;
+}
+
+.per-class-table {
+  min-width: 560px;
+}
+
+.confusion-matrix th,
+.confusion-matrix td,
+.per-class-table th,
+.per-class-table td {
+  padding: 9px 10px;
+  border: 1px solid #edf1eb;
+  text-align: center;
+}
+
+.confusion-matrix thead th,
+.per-class-table thead th {
+  background: #f7faf5;
+  color: #718071;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.confusion-matrix tbody th,
+.per-class-table tbody th {
+  background: #fafcf9;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.evaluation-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.evaluation-chart-grid .evaluation-card {
+  margin-bottom: 0;
+}
+
+.training-chart-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.training-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.chart-grid-line {
+  stroke: #edf1eb;
+  stroke-width: 1;
+}
+
+.chart-axis-label {
+  fill: #879487;
+  font-family: "DM Sans", sans-serif;
+  font-size: 10px;
+}
+
+.chart-legend {
+  display: flex;
+  gap: 16px;
+  margin-top: 5px;
+  color: #68766b;
+  font-size: 10px;
+}
+
+.chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.evaluation-page > .evaluation-caption {
+  margin: 12px 0 0;
+}
+
+@media (max-width: 760px) {
+  .app-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-sidebar {
+    z-index: 20;
+    height: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+    padding: 9px 16px;
+    border-right: 0;
+    border-bottom: 1px solid #e3e9df;
+  }
+
+  .sidebar-caption,
+  .sidebar-footer {
+    display: none;
+  }
+
+  .sidebar-nav {
+    display: flex;
+    min-width: 0;
+    margin-left: auto;
+    overflow-x: auto;
+  }
+
+  .sidebar-link {
+    flex: none;
+    gap: 7px;
+    padding: 8px 9px;
+    font-size: 10px;
+  }
+
+  .page-shell {
+    padding: 0 22px;
+  }
+
+  .evaluation-chart-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 480px) {
+  .app-sidebar {
+    gap: 8px;
+    padding-right: 10px;
+    padding-left: 12px;
+  }
+
+  .sidebar-nav {
+    gap: 2px;
+  }
+
+  .sidebar-link {
+    gap: 5px;
+    padding: 7px;
+    font-size: 9px;
+  }
+
+  .page-shell {
+    padding: 0 16px;
+  }
+
+  .evaluation-page {
+    padding-top: 26px;
+  }
+
+  .evaluation-card {
+    padding: 14px;
+  }
+}
+
 /* === Crop Editor 1:1 === */
 .crop-editor {
   display: flex;

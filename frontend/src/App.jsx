@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
+  BarChart3,
   BookOpen,
   Camera,
   Check,
@@ -22,6 +23,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import ModelEvaluation from "./ModelEvaluation.jsx";
 
 const CROP_OUTPUT_SIZE = 512;
 const MIN_ZOOM = 1;
@@ -53,6 +55,7 @@ function summarizeReferences(treatment) {
 }
 
 function formatVerificationStatus(row) {
+  if (row.isAmbiguous) return `Hasil meragukan (selisih ${row.topTwoMargin}%)`;
   if (row.isNonLeaf) return "Ditolak (Bukan Daun Cabai)";
   if (row.belowThreshold) return `Keyakinan Rendah (< ${row.confidenceThreshold}%)`;
   return `Terverifikasi (>= ${row.confidenceThreshold}%)`;
@@ -113,6 +116,10 @@ function App() {
   const [modelName, setModelName] = useState("EfficientNetB0");
   const [numClasses, setNumClasses] = useState(7);
   const [defaultThreshold, setDefaultThreshold] = useState(65);
+  const [top2MarginThreshold, setTop2MarginThreshold] = useState(10);
+  const [classNames, setClassNames] = useState([]);
+  const [modelMetrics, setModelMetrics] = useState({});
+  const [activePage, setActivePage] = useState("prediction");
   const [inputMode, setInputMode] = useState("upload");
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
@@ -155,9 +162,16 @@ function App() {
       if (health.model_name) setModelName(health.model_name);
       if (Array.isArray(health.classes) && health.classes.length > 0) {
         setNumClasses(health.classes.length);
+        setClassNames(health.classes);
+      }
+      if (health.metrics && typeof health.metrics === "object" && !Array.isArray(health.metrics)) {
+        setModelMetrics(health.metrics);
       }
       if (typeof health.confidence_threshold === "number") {
         setDefaultThreshold(Math.round(health.confidence_threshold * 10000) / 100);
+      }
+      if (typeof health.top2_margin_threshold === "number") {
+        setTop2MarginThreshold(health.top2_margin_threshold);
       }
       setStatus(health.model_loaded ? "ready" : "missing-model");
     } catch {
@@ -478,6 +492,8 @@ function App() {
       const response = await fetch("/api/predict", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Prediksi gagal dijalankan.");
+      const ranked = Array.isArray(data.ranked) ? data.ranked : [];
+      const isAmbiguous = Boolean(data.is_ambiguous && ranked.length >= 2);
       const row = {
         id:
           typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -485,7 +501,9 @@ function App() {
             : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         timestamp: new Date().toLocaleString("id-ID"),
         filename: data.filename,
-        label: data.label,
+        label: isAmbiguous
+          ? `Kemungkinan ${ranked[0].label} atau ${ranked[1].label}`
+          : data.label,
         rawLabel: data.raw_label || data.label,
         probability: data.probability,
         confidenceThreshold: data.confidence_threshold ?? defaultThreshold,
@@ -493,8 +511,11 @@ function App() {
         isNonLeaf: Boolean(data.is_non_leaf),
         rejectClass: data.reject_class || "Non_Leaf",
         predictionStatus: data.prediction_status || null,
+        isAmbiguous,
+        topTwoMargin: data.top_two_margin,
+        top2MarginThreshold: data.top2_margin_threshold ?? top2MarginThreshold,
         treatment: data.treatment || null,
-        ranked: data.ranked,
+        ranked,
         preview: thumbUrl,
       };
       setResult(row);
@@ -514,6 +535,11 @@ function App() {
       }
       return previous.filter((item) => item.id !== targetId);
     });
+  }
+
+  function navigateToPage(page) {
+    if (page !== "prediction") stopCamera();
+    setActivePage(page);
   }
 
   // Hitung style gambar di dalam kotak crop 1:1
@@ -556,7 +582,9 @@ function App() {
   }[status];
 
   const isDiseasedResult = Boolean(result?.treatment?.is_diseased);
-  const isWarningResult = Boolean(result && (result.isNonLeaf || result.belowThreshold));
+  const isWarningResult = Boolean(
+    result && (result.isNonLeaf || result.belowThreshold || result.isAmbiguous),
+  );
   const indicatorVariant = isWarningResult
     ? "warn"
     : isDiseasedResult
@@ -564,7 +592,31 @@ function App() {
       : "clear";
 
   return (
-    <main className="page-shell">
+    <div className="app-layout">
+      <aside className="app-sidebar" aria-label="Navigasi utama">
+        <span className="sidebar-caption">MENU UTAMA</span>
+        <nav className="sidebar-nav">
+          <button
+            type="button"
+            className={`sidebar-link ${activePage === "prediction" ? "active" : ""}`}
+            aria-current={activePage === "prediction" ? "page" : undefined}
+            onClick={() => navigateToPage("prediction")}
+          >
+            <Leaf size={17} /> Prediksi daun
+          </button>
+          <button
+            type="button"
+            className={`sidebar-link ${activePage === "evaluation" ? "active" : ""}`}
+            aria-current={activePage === "evaluation" ? "page" : undefined}
+            onClick={() => navigateToPage("evaluation")}
+          >
+            <BarChart3 size={17} /> Evaluasi model
+          </button>
+        </nav>
+        <p className="sidebar-footer">Analisis kondisi daun cabai berbantuan ML</p>
+      </aside>
+
+      <main className="page-shell">
       <header className="topbar">
         <a className="brand" href="/" aria-label="CabaiSehat beranda">
           <span className="brand-mark"><Leaf size={19} /></span>
@@ -575,6 +627,8 @@ function App() {
         </div>
       </header>
 
+      {activePage === "prediction" ? (
+        <>
       <section className="hero">
         <div className="hero-copy">
           <div className="eyebrow"><Sparkles size={14} /> DETEKSI DAUN CABAI</div>
@@ -889,11 +943,13 @@ function App() {
                 </span>
                 <div>
                   <span className="result-kicker">
-                    {result.isNonLeaf
-                      ? `DITOLAK • ${result.rawLabel}`
-                      : result.belowThreshold
-                        ? `KEYAKINAN RENDAH (< ${result.confidenceThreshold}%) • ${result.rawLabel}`
-                        : `TERVERIFIKASI • ${result.rawLabel}`}
+                    {result.isAmbiguous
+                      ? `HASIL MERAGUKAN • SELISIH TOP-2 ≤ ${result.top2MarginThreshold}%`
+                      : result.isNonLeaf
+                        ? `DITOLAK • ${result.rawLabel}`
+                        : result.belowThreshold
+                          ? `KEYAKINAN RENDAH (< ${result.confidenceThreshold}%) • ${result.rawLabel}`
+                          : `TERVERIFIKASI • ${result.rawLabel}`}
                   </span>
                   <h3>{result.label}</h3>
                 </div>
@@ -902,7 +958,18 @@ function App() {
                 </span>
               </div>
 
-              {result.isNonLeaf && (
+              {result.isAmbiguous && (
+                <div className="threshold-note">
+                  <CircleAlert size={14} />
+                  <span>
+                    Kemungkinan {result.ranked[0].label} atau {result.ranked[1].label}
+                    {" "}({result.ranked[0].probability}% vs {result.ranked[1].probability}%).
+                    Selisihnya {result.topTwoMargin}% sehingga model belum bisa memastikan satu kelas.
+                    Ambil foto lebih fokus; saran penanganan ditahan sampai hasil lebih jelas.
+                  </span>
+                </div>
+              )}
+              {result.isNonLeaf && !result.isAmbiguous && (
                 <div className="threshold-note">
                   <CircleAlert size={14} />
                   <span>
@@ -910,7 +977,7 @@ function App() {
                   </span>
                 </div>
               )}
-              {!result.isNonLeaf && result.belowThreshold && (
+              {!result.isNonLeaf && !result.isAmbiguous && result.belowThreshold && (
                 <div className="threshold-note">
                   <CircleAlert size={14} />
                   <span>
@@ -946,7 +1013,7 @@ function App() {
                 })}
               </div>
 
-              {result.treatment && (
+              {result.treatment && !result.isAmbiguous && (
                 <div className={`treatment-card ${result.treatment.is_diseased ? "diseased" : "healthy"}`}>
                   <div className="treatment-header">
                     <span className="treatment-icon">
@@ -1071,12 +1138,21 @@ function App() {
           </div>
         </section>
       )}
+        </>
+      ) : (
+        <ModelEvaluation
+          metrics={modelMetrics}
+          classes={classNames}
+          top2MarginThreshold={top2MarginThreshold}
+        />
+      )}
 
       <footer className="footer">
         <span>cabai<span className="brand-accent">sehat</span> <span className="footer-divider">/</span> Deteksi daun berbantuan ML ({modelName})</span>
         <span className="footer-note">Hasil awal untuk membantu pengamatan tanaman.</span>
       </footer>
-    </main>
+      </main>
+    </div>
   );
 }
 

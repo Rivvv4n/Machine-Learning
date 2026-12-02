@@ -23,20 +23,20 @@ Machine-Learning/
 
 ## Jalankan di Windows
 
-Terminal 1 — Backend Flask (`http://127.0.0.1:5000`):
+Pertama kali, buat virtual environment Python 3.12 dan instal dependensi:
 ```powershell
 cd Machine-Learning\backend
-python app.py
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Terminal 2 — Frontend Vite (`http://127.0.0.1:5173`):
+Instal dependensi frontend:
 ```powershell
 cd Machine-Learning\frontend
 npm install
-npm run dev
 ```
 
-Buka **http://127.0.0.1:5173** di browser.
+Setelah itu, jalankan `jalankan.bat` dari folder `Machine-Learning`. Backend berjalan di `http://127.0.0.1:5000` dan frontend di `http://127.0.0.1:5173`. Buka **http://127.0.0.1:5173** di browser.
 
 ## Konfigurasi Model
 
@@ -53,3 +53,25 @@ Backend secara otomatis membaca artefak di `hasil/model/`:
   7. `Powdery_Mildew` (Embun Tepung)
 
 Prediksi adalah indikasi model untuk mendukung pengamatan lapangan, bukan diagnosis final.
+
+## Evaluasi Model
+
+Menu **Evaluasi model** di sidebar membaca metrik dari `metrics` di `hasil/model/model_metadata.json`. Isi dengan hasil nyata dari data uji dan log training; halaman tidak membuat angka evaluasi sendiri. Bentuk datanya:
+
+```json
+{
+  "top2_margin_threshold": 10,
+  "metrics": {
+    "confusion_matrix": [],
+    "per_class": {},
+    "training_history": {
+      "accuracy": [],
+      "val_accuracy": [],
+      "loss": [],
+      "val_loss": []
+    }
+  }
+}
+```
+
+`confusion_matrix` harus berupa matriks persegi dengan urutan kelas sesuai `class_names`. Nilai precision/recall/F1 diisi angka hasil evaluasi (rasio 0–1 atau persentase), `support` jumlah sampel uji, dan array `training_history` berisi nilai per epoch. `top2_margin_threshold` adalah batas selisih dalam poin persentase; jika selisih prediksi teratas dan kedua tidak melebihi batas ini, aplikasi menampilkan kemungkinan dua kelas dan menahan saran penanganan.
