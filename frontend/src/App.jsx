@@ -384,7 +384,10 @@ function App() {
   function handleCropImageLoad(event) {
     const { naturalWidth, naturalHeight } = event.currentTarget;
     setImgMeta({ width: naturalWidth, height: naturalHeight });
-    resetCropState();
+    setCropZoom(1);
+    setCropOffset({ x: 0, y: 0 });
+    setIsPanning(false);
+    dragOriginRef.current = null;
   }
 
   function handleCropPointerDown(event) {
@@ -426,11 +429,21 @@ function App() {
     });
   }
 
-  // Potong area kotak crop menjadi File baru (512x512) + thumbnail riwayat
+  // Siapkan payload crop 1:1 (512x512 berlatar putih untuk PNG transparan, atau file asli jika sudah 1:1 tanpa zoom)
   function buildCroppedPayload() {
     return new Promise((resolve) => {
       const imgEl = cropImgRef.current;
       if (!imgEl || !imgMeta.width || !imgMeta.height || !viewportSize) {
+        resolve({ uploadFile: file, thumbUrl: preview });
+        return;
+      }
+
+      if (
+        imgMeta.width === imgMeta.height &&
+        cropZoom === 1 &&
+        cropOffset.x === 0 &&
+        cropOffset.y === 0
+      ) {
         resolve({ uploadFile: file, thumbUrl: preview });
         return;
       }
@@ -456,6 +469,8 @@ function App() {
         return;
       }
 
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, CROP_OUTPUT_SIZE, CROP_OUTPUT_SIZE);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(imgEl, sx, sy, sw, sh, 0, 0, CROP_OUTPUT_SIZE, CROP_OUTPUT_SIZE);
@@ -489,6 +504,7 @@ function App() {
       const { uploadFile, thumbUrl } = await buildCroppedPayload();
       const form = new FormData();
       form.append("file", uploadFile);
+      form.append("mode", "crop");
       const response = await fetch("/api/predict", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Prediksi gagal dijalankan.");
@@ -654,8 +670,8 @@ function App() {
           <div>
             <b>Model belum tersedia</b>
             <p>
-              Letakkan <code>model_daun_cabai_final.keras</code>, <code>model_metadata.json</code>, dan{" "}
-              <code>label_map_lokal.json</code> di <code>hasil/model/</code> lalu mulai ulang backend.
+              Letakkan <code>model_daun_cabai_final.keras</code> dan <code>model_metadata.json</code>{" "}
+              di <code>hasil/model/</code> lalu mulai ulang backend.
             </p>
           </div>
         </div>

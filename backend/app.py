@@ -315,6 +315,7 @@ input_size: tuple[int, int] = (224, 224)
 confidence_threshold: float = 0.65
 top2_margin_threshold: float = 10.0
 reject_class: str = "Non_Leaf"
+preprocessing_cfg: dict = {}
 model_metrics: dict = {}
 _artifact_signature: tuple | None = None
 _model_lock = threading.Lock()
@@ -432,7 +433,7 @@ def ensure_model_up_to_date() -> None:
 def load_model() -> None:
     global model, model_error, model_architecture, model_name, model_path_loaded
     global class_names, input_size, confidence_threshold, top2_margin_threshold
-    global reject_class, model_metrics
+    global reject_class, preprocessing_cfg, model_metrics
     global _artifact_signature
 
     model_filename = DEFAULT_MODEL_FILENAME
@@ -458,7 +459,13 @@ def load_model() -> None:
             if not np.isfinite(top2_margin_threshold) or not 0 <= top2_margin_threshold <= 100:
                 raise ValueError("top2_margin_threshold harus berada di antara 0 dan 100.")
             reject_class = str(cfg.get("reject_class", "Non_Leaf"))
-            model_metrics = cfg.get("metrics", {}) if isinstance(cfg.get("metrics"), dict) else {}
+            preprocessing_cfg = (
+                cfg.get("preprocessing", {})
+                if isinstance(cfg.get("preprocessing"), dict)
+                else {}
+            )
+            raw_metrics = cfg.get("metrics") or cfg.get("evaluasi_test_set") or {}
+            model_metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
         except Exception as cfg_err:
             logger.warning("Gagal membaca %s: %s", config_path.name, cfg_err)
 
@@ -556,8 +563,50 @@ def health():
         "confidence_threshold": confidence_threshold,
         "top2_margin_threshold": top2_margin_threshold,
         "reject_class": reject_class,
+        "preprocessing": preprocessing_cfg,
         "metrics": model_metrics,
     })
+
+
+def preprocess_image(stream, mode: str | None = None) -> tuple[np.ndarray, str]:
+    """Prapemrosesan gambar sesuai mode:
+    - 'crop'     : sama dengan Sel 6.1b (crop persegi 1:1 fokus ke daun) + PIL BILINEAR tanpa letterbox putih
+    - 'letterbox': sama dengan Sel 6.1 & predict_example.py (letterbox putih + PIL BILINEAR)
+    """
+    active_mode = (mode or "").strip().lower()
+    if active_mode not in ("crop", "letterbox"):
+        active_mode = "letterbox" if bool(preprocessing_cfg.get("letterbox", True)) else "crop"
+
+    do_exif = bool(preprocessing_cfg.get("exif_transpose", True))
+    do_white_bg = bool(preprocessing_cfg.get("transparent_png_to_white", True))
+    raw_pad = preprocessing_cfg.get("letterbox_pad_color", [255, 255, 255])
+    pad_color = (
+        (int(raw_pad[0]), int(raw_pad[1]), int(raw_pad[2]))
+        if isinstance(raw_pad, (list, tuple)) and len(raw_pad) >= 3
+        else (255, 255, 255)
+    )
+
+    with Image.open(stream) as im:
+        if do_exif:
+            im = ImageOps.exif_transpose(im)
+        if do_white_bg and im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA")
+            bg = Image.new("RGBA", im.size, (*pad_color, 255))
+            im = Image.alpha_composite(bg, im)
+        im = im.convert("RGB")
+
+    if active_mode == "letterbox":
+        w, h = im.size
+        m = max(w, h)
+        canvas = Image.new("RGB", (m, m), pad_color)
+        canvas.paste(im, ((m - w) // 2, (m - h) // 2))
+        image = canvas
+    else:
+        image = im
+
+    prepared = image.resize((input_size[1], input_size[0]), Image.Resampling.BILINEAR)
+    # Pertahankan piksel [0, 255] float32 (NHWC) tanpa dibagi 255 karena normalisasi sudah di dalam model.
+    return np.expand_dims(np.asarray(prepared, dtype=np.float32), axis=0), active_mode
 
 
 @app.route("/api/predict", methods=["POST", "OPTIONS"])
@@ -570,8 +619,8 @@ def predict():
     if model is None:
         return jsonify({
             "detail": (
-                f"Model belum tersedia. Letakkan {DEFAULT_MODEL_FILENAME}, "
-                "model_metadata.json, dan label_map_lokal.json di hasil/model/."
+                f"Model belum tersedia. Letakkan {DEFAULT_MODEL_FILENAME} "
+                "dan model_metadata.json di hasil/model/."
             ),
         }), 503
 
@@ -581,13 +630,10 @@ def predict():
     if not file.mimetype or not file.mimetype.startswith("image/"):
         return jsonify({"detail": "File harus berupa gambar."}), 422
 
+    requested_mode = request.form.get("mode")
+
     try:
-        image = Image.open(file.stream)
-        image = ImageOps.exif_transpose(image).convert("RGB")
-        # Resize ke (width, height); pertahankan piksel [0, 255] float32 (NHWC)
-        # karena EfficientNetB0 di dalam model sudah memiliki layer Rescaling(1/255) & Normalization.
-        prepared = image.resize((input_size[1], input_size[0]), Image.Resampling.BILINEAR)
-        array = np.asarray(prepared, dtype=np.float32)[None, ...]
+        array, used_mode = preprocess_image(file.stream, requested_mode)
 
         output = model(array, training=False)
         scores = np.asarray(output, dtype=np.float32).reshape(-1)
@@ -648,6 +694,7 @@ def predict():
         "is_non_leaf": is_non_leaf,
         "reject_class": reject_class,
         "prediction_status": prediction_status,
+        "preprocessing_mode": used_mode,
         "model_name": model_name,
         "treatment": treatment,
         "ranked": ranked,
@@ -663,6 +710,15 @@ load_model()
 
 
 if __name__ == "__main__":
+    import socket
+
     port = int(os.environ.get("PORT", "5000"))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise SystemExit(
+                f"[ERROR] Port {port} masih dipakai server backend lama! "
+                "Tutup jendela terminal backend lama terlebih dahulu lalu jalankan ulang python app.py."
+            )
     print(f"Server Flask berjalan di http://127.0.0.1:{port}")
     app.run(host="127.0.0.1", port=port, debug=True, use_reloader=False)

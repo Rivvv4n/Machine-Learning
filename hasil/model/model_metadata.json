@@ -24,7 +24,35 @@
     "Powdery_Mildew": 6
   },
   "confidence_threshold": 0.65,
-  "top2_margin_threshold": 10,
-  "metrics": {},
-  "reject_class": "Non_Leaf"
+  "reject_class": "Non_Leaf",
+  "decision_rule": "DITOLAK jika kelas top-1 == reject_class ATAU confidence < confidence_threshold",
+  "preprocessing": {
+    "exif_transpose": true,
+    "transparent_png_to_white": true,
+    "color_mode": "RGB",
+    "letterbox": true,
+    "letterbox_pad_color": [
+      255,
+      255,
+      255
+    ],
+    "resize": [
+      224,
+      224
+    ],
+    "interpolation": "bilinear",
+    "pixel_scale": "0-255 float32, TANPA dibagi 255 (normalisasi sudah ada di dalam model)",
+    "batch_dimension": true,
+    "catatan": "Aturan ini HARUS sama persis di aplikasi. Pada uji lapangan awal (sampel kecil), resize dipepetkan tanpa letterbox memberi hasil lebih buruk."
+  },
+  "dibuat_pada": "2026-12-02T19:42:08",
+  "evaluasi_test_set": {
+    "accuracy": 0.9381,
+    "macro_f1": 0.9347
+  },
+  "evaluasi_foto_lapangan": {
+    "foto_berlabel": 8,
+    "akurasi_sistem_pct": 87.5,
+    "catatan": "Jumlah foto sedikit; hanya indikasi kasar, bukan akurasi umum."
+  }
 }
