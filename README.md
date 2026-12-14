@@ -21,6 +21,24 @@ Machine-Learning/
         └── predict_example.py
 ```
 
+## Clone Repositori (Git LFS)
+
+File model `hasil/model/model_daun_cabai_final.keras` (~207 MB) disimpan menggunakan **Git LFS** (`.gitattributes`). Pastikan Git LFS aktif agar file model terunduh penuh (bukan sekadar file *pointer*):
+
+- **Clone pertama kali:**
+  ```powershell
+  git lfs install
+  git clone https://github.com/Rivvv4n/Machine-Learning.git
+  ```
+- **Jika sudah pernah `git clone` sebelumnya:**
+  ```powershell
+  cd Machine-Learning
+  git lfs install
+  git pull
+  git lfs pull
+  ```
+- **Alternatif tanpa Git LFS:** Jika `git-lfs` tidak tersedia, buka file `hasil/model/model_daun_cabai_final.keras` di halaman repositori GitHub, klik **Download raw file**, lalu letakkan ke folder `hasil/model/`.
+
 ## Jalankan di Windows
 
 Pastikan Python menggunakan **TensorFlow 2.21 / Keras 3.15+**:
