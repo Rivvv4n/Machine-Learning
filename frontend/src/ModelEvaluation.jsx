@@ -2,11 +2,11 @@ function displayClassName(name) {
   return String(name).replaceAll("_", " ");
 }
 
-function formatPercent(value) {
+function formatPercent(value, digits = 2) {
   if (value === null || value === undefined || value === "") return "-";
   const number = Number(value);
   if (!Number.isFinite(number)) return "-";
-  return `${(number <= 1 ? number * 100 : number).toFixed(1)}%`;
+  return `${(number <= 1 ? number * 100 : number).toFixed(digits)}%`;
 }
 
 function getSeries(history, key, label, color, isAccuracy = false) {
@@ -30,12 +30,7 @@ function TrainingChart({ title, history, keys, isAccuracy = false }) {
     .filter(Boolean);
 
   if (!series.length) {
-    return (
-      <section className="evaluation-card">
-        <h3>{title}</h3>
-        <p className="evaluation-empty">Riwayat training belum tersedia.</p>
-      </section>
-    );
+    return null;
   }
 
   const allValues = series.flatMap((item) => item.points);
@@ -111,12 +106,7 @@ function ConfusionMatrix({ matrix, classes }) {
     matrix.every((row) => Array.isArray(row) && row.length === matrix.length);
 
   if (!validMatrix) {
-    return (
-      <section className="evaluation-card">
-        <h3>Confusion matrix</h3>
-        <p className="evaluation-empty">Confusion matrix belum tersedia di metadata model.</p>
-      </section>
-    );
+    return null;
   }
 
   const labels =
@@ -170,92 +160,163 @@ function PerClassMetrics({ metrics, classes }) {
     ? classes.filter((name) => perClass?.[name])
     : Object.keys(perClass || {});
 
+  if (!labels.length) {
+    return null;
+  }
+
   return (
     <section className="evaluation-card">
       <h3>Precision, recall, dan F1 per kelas</h3>
-      {labels.length ? (
-        <div className="per-class-scroll">
-          <table className="per-class-table">
-            <thead>
-              <tr><th>Kelas</th><th>Precision</th><th>Recall</th><th>F1-score</th><th>Support</th></tr>
-            </thead>
-            <tbody>
-              {labels.map((name) => {
-                const row = perClass[name];
-                return (
-                  <tr key={name}>
-                    <th>{displayClassName(name)}</th>
-                    <td>{formatPercent(row.precision)}</td>
-                    <td>{formatPercent(row.recall)}</td>
-                    <td>{formatPercent(row.f1_score)}</td>
-                    <td>
-                      {row.support !== null && row.support !== undefined && Number.isFinite(Number(row.support))
-                        ? Number(row.support)
-                        : "-"}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className="evaluation-empty">Metrik per kelas belum tersedia di metadata model.</p>
-      )}
+      <div className="per-class-scroll">
+        <table className="per-class-table">
+          <thead>
+            <tr><th>Kelas</th><th>Precision</th><th>Recall</th><th>F1-score</th><th>Support</th></tr>
+          </thead>
+          <tbody>
+            {labels.map((name) => {
+              const row = perClass[name];
+              return (
+                <tr key={name}>
+                  <th>{displayClassName(name)}</th>
+                  <td>{formatPercent(row.precision, 1)}</td>
+                  <td>{formatPercent(row.recall, 1)}</td>
+                  <td>{formatPercent(row.f1_score, 1)}</td>
+                  <td>
+                    {row.support !== null && row.support !== undefined && Number.isFinite(Number(row.support))
+                      ? Number(row.support)
+                      : "-"}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
 
-export default function ModelEvaluation({ metrics, classes, top2MarginThreshold }) {
+export default function ModelEvaluation({
+  modelName = "ResNet50",
+  metrics,
+  classes,
+  confidenceThreshold = 65,
+  ttaMinAgreement = 3,
+  ttaTotal = 4,
+  decisionRule = "",
+}) {
+  const testSet = metrics?.evaluasi_test_set || {};
+  const fieldEval = metrics?.evaluasi_foto_lapangan || {};
+  const split = metrics?.data_split || {};
   const history = metrics?.training_history || {};
-  const hasConfusionMatrix =
-    Array.isArray(metrics?.confusion_matrix) && metrics.confusion_matrix.length > 0;
-  const hasPerClassMetrics =
-    metrics?.per_class && Object.keys(metrics.per_class).length > 0;
+
+  const testAccuracy = testSet.accuracy ?? metrics?.accuracy;
+  const macroF1 = testSet.macro_f1 ?? metrics?.macro_f1;
+  const fieldAccuracy = fieldEval.akurasi_sistem_pct;
+  const fieldCount = fieldEval.foto_berlabel;
+  const totalSamples =
+    Number(split.train || 0) + Number(split.val || 0) + Number(split.test || 0);
+
+  const hasSummaryMetrics =
+    testAccuracy !== undefined ||
+    macroF1 !== undefined ||
+    fieldAccuracy !== undefined ||
+    totalSamples > 0;
   const hasTrainingHistory = ["accuracy", "val_accuracy", "loss", "val_loss"].some(
     (key) => Array.isArray(history[key]) && history[key].length > 0,
   );
-  const hasEvaluationData =
-    hasConfusionMatrix || hasPerClassMetrics || hasTrainingHistory;
 
   return (
     <section className="evaluation-page">
       <div className="evaluation-heading">
-        <span className="evaluation-eyebrow">MODEL &amp; VALIDASI</span>
-        <h1>Evaluasi model</h1>
+        <span className="evaluation-eyebrow">MODEL &amp; VALIDASI • {modelName.toUpperCase()}</span>
+        <h1>Evaluasi model {modelName}</h1>
         <p>
-          Ringkasan performa pada data evaluasi dan riwayat training model.
-          Ambang prediksi ragu saat selisih top-1 dan top-2 ≤ {top2MarginThreshold} poin persentase.
+          Ringkasan performa model pada <i>test set</i> dan uji foto lapangan berdasarkan{" "}
+          <code>model_metadata.json</code>. Foto ditolak otomatis bila kelas teratas adalah{" "}
+          <code>Non_Leaf</code>, confidence &lt; {confidenceThreshold}%, atau kesepakatan TTA &lt; {ttaMinAgreement}/{ttaTotal}.
         </p>
       </div>
 
-      <div className="evaluation-notice" role="status">
-        {hasEvaluationData
-          ? "Angka di bawah berasal dari metadata model. Pastikan metrik dihitung pada data uji yang tidak digunakan untuk training."
-          : "Hasil evaluasi dan riwayat training belum tersedia. Belum ada dataset berlabel atau file history training di repository; angka tidak ditampilkan daripada mengarang hasil."}
-      </div>
+      {hasSummaryMetrics ? (
+        <div className="eval-kpi-grid">
+          <div className="eval-kpi-card">
+            <span>Akurasi Test Set</span>
+            <b>{formatPercent(testAccuracy, 2)}</b>
+            <small>{split.test ? `${split.test} citra uji independen` : "Evaluasi data uji"}</small>
+          </div>
+          <div className="eval-kpi-card">
+            <span>Macro F1-Score</span>
+            <b>{formatPercent(macroF1, 2)}</b>
+            <small>{classes.length || 7} kelas seimbang</small>
+          </div>
+          <div className="eval-kpi-card">
+            <span>Uji Foto Lapangan</span>
+            <b>{fieldAccuracy !== undefined ? `${Number(fieldAccuracy).toFixed(1)}%` : "-"}</b>
+            <small>
+              {fieldCount
+                ? `${fieldCount} foto berlabel (Crop 1:1 + TTA ${ttaTotal}x)`
+                : "Crop 1:1 + TTA"}
+            </small>
+          </div>
+          <div className="eval-kpi-card">
+            <span>Pembagian Dataset</span>
+            <b>{totalSamples > 0 ? totalSamples.toLocaleString("id-ID") : "-"}</b>
+            <small>
+              {totalSamples > 0
+                ? `Train ${split.train} · Val ${split.val} · Test ${split.test}`
+                : "Total citra dataset"}
+            </small>
+          </div>
+        </div>
+      ) : (
+        <div className="evaluation-notice" role="status">
+          Metrik evaluasi belum tersedia di <code>model_metadata.json</code>.
+        </div>
+      )}
+
+      <section className="evaluation-card">
+        <h3>Aturan inferensi &amp; penolakan sistem</h3>
+        <ul className="eval-rule-list">
+          <li>
+            <b>Prapemrosesan identik notebook:</b> koreksi orientasi EXIF, PNG transparan ke latar putih,{" "}
+            <i>center crop</i> persegi 1:1, resize <code>224×224</code> bilinear, piksel{" "}
+            <code>0–255 float32</code> tanpa dibagi 255.
+          </li>
+          <li>
+            <b>Test-Time Augmentation (TTA {ttaTotal} variasi):</b> gambar asli, flip horizontal, flip vertikal, dan zoom tengah 90% dirata-rata probabilitasnya.
+          </li>
+          <li>
+            <b>Aturan penolakan:</b>{" "}
+            {decisionRule ||
+              `DITOLAK jika kelas top-1 == Non_Leaf ATAU confidence < ${confidenceThreshold}% ATAU kesepakatan TTA < ${ttaMinAgreement}/${ttaTotal}.`}
+          </li>
+          {classes.length > 0 && (
+            <li>
+              <b>Urutan {classes.length} kelas model:</b>{" "}
+              <code>{classes.join(", ")}</code>
+            </li>
+          )}
+        </ul>
+      </section>
 
       <ConfusionMatrix matrix={metrics?.confusion_matrix} classes={classes} />
       <PerClassMetrics metrics={metrics} classes={classes} />
 
-      <div className="evaluation-chart-grid">
-        <TrainingChart
-          title="Akurasi training"
-          history={history}
-          keys={[["accuracy", "Training"], ["val_accuracy", "Validasi"]]}
-          isAccuracy
-        />
-        <TrainingChart
-          title="Loss training"
-          history={history}
-          keys={[["loss", "Training"], ["val_loss", "Validasi"]]}
-        />
-      </div>
-      {!hasTrainingHistory && (
-        <p className="evaluation-caption">
-          Simpan array <code>accuracy</code>, <code>val_accuracy</code>, <code>loss</code>, dan <code>val_loss</code> di{" "}
-          <code>metrics.training_history</code> pada <code>model_metadata.json</code> untuk menampilkan kurva.
-        </p>
+      {hasTrainingHistory && (
+        <div className="evaluation-chart-grid">
+          <TrainingChart
+            title="Akurasi training"
+            history={history}
+            keys={[["accuracy", "Training"], ["val_accuracy", "Validasi"]]}
+            isAccuracy
+          />
+          <TrainingChart
+            title="Loss training"
+            history={history}
+            keys={[["loss", "Training"], ["val_loss", "Validasi"]]}
+          />
+        </div>
       )}
     </section>
   );

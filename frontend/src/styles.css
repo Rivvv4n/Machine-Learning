@@ -1965,3 +1965,214 @@ h1 span {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+
+/* === Status Ditolak, TTA, Kelas Kedua & Ringkasan Evaluasi === */
+.result-panel.is-rejected {
+  border-color: #efc9bd;
+  background: #fffaf8;
+}
+
+.result-headline-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.result-kicker.rejected {
+  color: #b8442a;
+}
+
+.result-indicator.rejected {
+  color: #b8442a;
+  background: #fde9e3;
+}
+
+.result-score-box {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+}
+
+.result-score-caption {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: #8c988d;
+}
+
+.result-score.rejected {
+  color: #b8442a;
+}
+
+.rejection-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 13px;
+  padding: 12px 14px;
+  border: 1px solid #f0cbc0;
+  border-radius: 10px;
+  background: #fff2ee;
+  color: #7e3321;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.rejection-alert svg {
+  flex: none;
+  margin-top: 2px;
+  color: #b8442a;
+}
+
+.rejection-alert b {
+  color: #692616;
+}
+
+.rejection-alert ul {
+  margin: 5px 0 7px;
+  padding-left: 17px;
+}
+
+.rejection-alert li {
+  margin-bottom: 2px;
+}
+
+.rejection-alert p {
+  margin: 0;
+  color: #874231;
+  font-size: 11px;
+}
+
+.result-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 9px;
+  margin-top: 13px;
+}
+
+.result-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border: 1px solid #e3ece0;
+  border-radius: 9px;
+  background: #ffffff;
+}
+
+.result-panel.is-rejected .result-meta-item {
+  border-color: #f0dcd5;
+}
+
+.meta-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #7d8c7f;
+}
+
+.result-meta-item b {
+  font-family: Manrope, sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #26382e;
+}
+
+.result-meta-item b.text-warn {
+  color: #b8442a;
+}
+
+.result-meta-item small {
+  font-size: 10px;
+  color: #88968a;
+  line-height: 1.35;
+}
+
+.result-bars-section {
+  margin: 14px 0 13px;
+}
+
+.result-bars-caption {
+  margin-bottom: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #78877a;
+}
+
+.result-bars-section .result-bars {
+  margin: 0;
+}
+
+.result-bar.second-rank > span,
+.result-bar.second-rank > b {
+  font-weight: 700;
+  color: #485b4c;
+}
+
+.history-rejected-badge {
+  color: #b8442a !important;
+}
+
+.eval-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 13px;
+  margin-bottom: 16px;
+}
+
+.eval-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #ffffff;
+  box-shadow: 0 5px 18px rgba(38, 56, 46, 0.025);
+}
+
+.eval-kpi-card span {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: #78887a;
+}
+
+.eval-kpi-card b {
+  font-family: Manrope, sans-serif;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.8px;
+  color: var(--green);
+}
+
+.eval-kpi-card small {
+  font-size: 11px;
+  color: #7d8b7f;
+}
+
+.eval-rule-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 8px;
+  color: #556658;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.eval-rule-list code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f6ef;
+  color: #264833;
+  font-size: 10.5px;
+}

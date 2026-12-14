@@ -10,10 +10,12 @@ import {
   Crop,
   ExternalLink,
   FlaskConical,
+  Layers,
   Leaf,
   Move,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Stethoscope,
@@ -25,7 +27,8 @@ import {
 } from "lucide-react";
 import ModelEvaluation from "./ModelEvaluation.jsx";
 
-const CROP_OUTPUT_SIZE = 512;
+const MIN_CROP_OUTPUT_SIZE = 512;
+const MAX_CROP_OUTPUT_SIZE = 1024;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 3;
 
@@ -55,20 +58,25 @@ function summarizeReferences(treatment) {
 }
 
 function formatVerificationStatus(row) {
-  if (row.isAmbiguous) return `Hasil meragukan (selisih ${row.topTwoMargin}%)`;
-  if (row.isNonLeaf) return "Ditolak (Bukan Daun Cabai)";
-  if (row.belowThreshold) return `Keyakinan Rendah (< ${row.confidenceThreshold}%)`;
-  return `Terverifikasi (>= ${row.confidenceThreshold}%)`;
+  if (row.isRejected) {
+    if (row.rejectionReasons?.length) {
+      return `Ditolak (${row.rejectionReasons.join("; ")})`;
+    }
+    return "Ditolak (Foto bukan daun cabai atau kurang jelas)";
+  }
+  return `Diterima (Confidence >= ${row.confidenceThreshold}%, TTA ${row.ttaSepakat})`;
 }
 
 function downloadCsv(rows) {
   const columns = [
     "Waktu",
     "Nama file",
-    "Prediksi",
-    "Kelas Model",
-    "Probabilitas (%)",
-    "Status Keyakinan",
+    "Status Keputusan",
+    "Hasil Diagnosis",
+    "Confidence (%)",
+    "Kesepakatan TTA",
+    "Kelas Kedua (Alternatif)",
+    "Status Verifikasi",
     "Saran Penanganan",
     "Sumber Literatur (Jurnal / E-Book)",
   ];
@@ -79,12 +87,18 @@ function downloadCsv(rows) {
       [
         row.timestamp,
         row.filename,
-        row.label,
-        row.rawLabel,
+        row.isRejected ? "DITOLAK" : "DITERIMA",
+        row.isRejected
+          ? "Foto ditolak (bukan daun cabai / kurang jelas)"
+          : `${row.label} (${row.rawLabel})`,
         row.probability,
+        row.ttaSepakat,
+        row.secondCandidate
+          ? `${row.secondCandidate.label} (${row.secondCandidate.probability}%)`
+          : "-",
         formatVerificationStatus(row),
-        summarizeTreatment(row.treatment),
-        summarizeReferences(row.treatment),
+        row.isRejected ? "-" : summarizeTreatment(row.treatment),
+        row.isRejected ? "-" : summarizeReferences(row.treatment),
       ]
         .map(escapeCsv)
         .join(","),
@@ -113,10 +127,17 @@ function App() {
 
   const [status, setStatus] = useState("checking");
   const [modelReady, setModelReady] = useState(false);
-  const [modelName, setModelName] = useState("EfficientNetB0");
+  const [modelName, setModelName] = useState("ResNet50");
   const [numClasses, setNumClasses] = useState(7);
   const [defaultThreshold, setDefaultThreshold] = useState(65);
-  const [top2MarginThreshold, setTop2MarginThreshold] = useState(10);
+  const [ttaMinAgreement, setTtaMinAgreement] = useState(3);
+  const [ttaVariants, setTtaVariants] = useState([
+    "original",
+    "flip_h",
+    "flip_v",
+    "zoom_90",
+  ]);
+  const [decisionRule, setDecisionRule] = useState("");
   const [classNames, setClassNames] = useState([]);
   const [modelMetrics, setModelMetrics] = useState({});
   const [activePage, setActivePage] = useState("prediction");
@@ -170,8 +191,14 @@ function App() {
       if (typeof health.confidence_threshold === "number") {
         setDefaultThreshold(Math.round(health.confidence_threshold * 10000) / 100);
       }
-      if (typeof health.top2_margin_threshold === "number") {
-        setTop2MarginThreshold(health.top2_margin_threshold);
+      if (typeof health.tta_min_agreement === "number") {
+        setTtaMinAgreement(health.tta_min_agreement);
+      }
+      if (Array.isArray(health.tta_variants) && health.tta_variants.length > 0) {
+        setTtaVariants(health.tta_variants);
+      }
+      if (typeof health.decision_rule === "string") {
+        setDecisionRule(health.decision_rule);
       }
       setStatus(health.model_loaded ? "ready" : "missing-model");
     } catch {
@@ -371,7 +398,7 @@ function App() {
         selectFile(capturedFile, true);
       },
       "image/jpeg",
-      0.92,
+      0.95,
     );
   }
 
@@ -429,21 +456,15 @@ function App() {
     });
   }
 
-  // Siapkan payload crop 1:1 (512x512 berlatar putih untuk PNG transparan, atau file asli jika sudah 1:1 tanpa zoom)
+  // Siapkan payload crop persegi 1:1:
+  // - Bila posisi default (zoom 1x, tanpa geser), kirim file asli secara utuh agar
+  //   center-crop 1:1 + PIL BILINEAR di backend identik 100% dengan predict_example.py.
+  // - Bila pengguna menggeser atau memperbesar (crop interaktif), potong area persegi 1:1
+  //   secara presisi berlatar putih (PNG lossless) agar backend menerima gambar 1:1 murni.
   function buildCroppedPayload() {
     return new Promise((resolve) => {
       const imgEl = cropImgRef.current;
       if (!imgEl || !imgMeta.width || !imgMeta.height || !viewportSize) {
-        resolve({ uploadFile: file, thumbUrl: preview });
-        return;
-      }
-
-      if (
-        imgMeta.width === imgMeta.height &&
-        cropZoom === 1 &&
-        cropOffset.x === 0 &&
-        cropOffset.y === 0
-      ) {
         resolve({ uploadFile: file, thumbUrl: preview });
         return;
       }
@@ -455,27 +476,51 @@ function App() {
       const imgLeft = (viewportSize - renderedW) / 2 + cropOffset.x;
       const imgTop = (viewportSize - renderedH) / 2 + cropOffset.y;
 
-      const sx = Math.max(0, -imgLeft / totalScale);
-      const sy = Math.max(0, -imgTop / totalScale);
-      const sw = Math.min(imgMeta.width - sx, viewportSize / totalScale);
-      const sh = Math.min(imgMeta.height - sy, viewportSize / totalScale);
+      const sideSrc = Math.min(imgMeta.width, imgMeta.height, viewportSize / totalScale);
+      const sx = Math.min(Math.max(0, -imgLeft / totalScale), imgMeta.width - sideSrc);
+      const sy = Math.min(Math.max(0, -imgTop / totalScale), imgMeta.height - sideSrc);
 
+      // Buat thumbnail kecil 1:1 untuk riwayat deteksi
+      const makeThumbDataUrl = () => {
+        const thumbCanvas = document.createElement("canvas");
+        thumbCanvas.width = 160;
+        thumbCanvas.height = 160;
+        const thumbCtx = thumbCanvas.getContext("2d");
+        if (!thumbCtx) return preview;
+        thumbCtx.fillStyle = "#ffffff";
+        thumbCtx.fillRect(0, 0, 160, 160);
+        thumbCtx.drawImage(imgEl, sx, sy, sideSrc, sideSrc, 0, 0, 160, 160);
+        return thumbCanvas.toDataURL("image/jpeg", 0.8);
+      };
+
+      const isDefaultCenterCrop =
+        cropZoom === 1 && cropOffset.x === 0 && cropOffset.y === 0;
+
+      if (isDefaultCenterCrop) {
+        resolve({ uploadFile: file, thumbUrl: makeThumbDataUrl() });
+        return;
+      }
+
+      const outputSide = Math.min(
+        MAX_CROP_OUTPUT_SIZE,
+        Math.max(MIN_CROP_OUTPUT_SIZE, Math.round(sideSrc)),
+      );
       const canvas = document.createElement("canvas");
-      canvas.width = CROP_OUTPUT_SIZE;
-      canvas.height = CROP_OUTPUT_SIZE;
+      canvas.width = outputSide;
+      canvas.height = outputSide;
       const ctx = canvas.getContext("2d");
       if (!ctx) {
-        resolve({ uploadFile: file, thumbUrl: preview });
+        resolve({ uploadFile: file, thumbUrl: makeThumbDataUrl() });
         return;
       }
 
       ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, CROP_OUTPUT_SIZE, CROP_OUTPUT_SIZE);
+      ctx.fillRect(0, 0, outputSide, outputSide);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(imgEl, sx, sy, sw, sh, 0, 0, CROP_OUTPUT_SIZE, CROP_OUTPUT_SIZE);
+      ctx.drawImage(imgEl, sx, sy, sideSrc, sideSrc, 0, 0, outputSide, outputSide);
 
-      const thumbUrl = canvas.toDataURL("image/jpeg", 0.72);
+      const thumbUrl = makeThumbDataUrl();
       canvas.toBlob(
         (blob) => {
           if (!blob) {
@@ -483,13 +528,12 @@ function App() {
             return;
           }
           const baseName = (file?.name || "daun-cabai").replace(/\.[^/.]+$/, "");
-          const croppedFile = new File([blob], `${baseName}.jpg`, {
-            type: "image/jpeg",
+          const croppedFile = new File([blob], `${baseName}-crop.png`, {
+            type: "image/png",
           });
           resolve({ uploadFile: croppedFile, thumbUrl });
         },
-        "image/jpeg",
-        0.94,
+        "image/png",
       );
     });
   }
@@ -504,33 +548,57 @@ function App() {
       const { uploadFile, thumbUrl } = await buildCroppedPayload();
       const form = new FormData();
       form.append("file", uploadFile);
-      form.append("mode", "crop");
       const response = await fetch("/api/predict", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Prediksi gagal dijalankan.");
       const ranked = Array.isArray(data.ranked) ? data.ranked : [];
-      const isAmbiguous = Boolean(data.is_ambiguous && ranked.length >= 2);
+      const secondCandidate =
+        data.second_candidate || (ranked.length >= 2 ? ranked[1] : null);
+      const isRejected = Boolean(data.is_rejected ?? data.ditolak);
+      const ttaAgreement =
+        typeof data.tta_agreement === "number" ? data.tta_agreement : 1;
+      const ttaTotal = typeof data.tta_total === "number" ? data.tta_total : 1;
+      const ttaMin =
+        typeof data.tta_min_agreement === "number"
+          ? data.tta_min_agreement
+          : ttaMinAgreement;
+
       const row = {
         id:
           typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
             ? crypto.randomUUID()
             : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         timestamp: new Date().toLocaleString("id-ID"),
-        filename: data.filename,
-        label: isAmbiguous
-          ? `Kemungkinan ${ranked[0].label} atau ${ranked[1].label}`
+        filename: file.name || data.filename,
+        label: data.label,
+        rawLabel: data.raw_label || data.kelas_top1 || data.label,
+        displayTitle: isRejected
+          ? data.rejection_message ||
+            "Foto bukan daun cabai atau kurang jelas, coba foto lagi"
           : data.label,
-        rawLabel: data.raw_label || data.label,
-        probability: data.probability,
+        probability: Number(data.probability ?? 0),
         confidenceThreshold: data.confidence_threshold ?? defaultThreshold,
+        isRejected,
+        rejectionMessage:
+          data.rejection_message ||
+          "Foto bukan daun cabai atau kurang jelas, coba foto lagi.",
+        rejectionReasons: Array.isArray(data.rejection_reasons)
+          ? data.rejection_reasons
+          : [],
         belowThreshold: Boolean(data.below_threshold),
         isNonLeaf: Boolean(data.is_non_leaf),
+        lowTtaAgreement: Boolean(data.low_tta_agreement),
+        ttaAgreement,
+        ttaTotal,
+        ttaMinAgreement: ttaMin,
+        ttaSepakat: data.tta_sepakat || `${ttaAgreement}/${ttaTotal}`,
+        ttaDetails: Array.isArray(data.tta_details) ? data.tta_details : [],
+        secondCandidate,
+        topTwoMargin:
+          typeof data.top_two_margin === "number" ? data.top_two_margin : null,
         rejectClass: data.reject_class || "Non_Leaf",
-        predictionStatus: data.prediction_status || null,
-        isAmbiguous,
-        topTwoMargin: data.top_two_margin,
-        top2MarginThreshold: data.top2_margin_threshold ?? top2MarginThreshold,
-        treatment: data.treatment || null,
+        predictionStatus: data.prediction_status || (isRejected ? "rejected" : "accepted"),
+        treatment: isRejected ? null : data.treatment || null,
         ranked,
         preview: thumbUrl,
       };
@@ -597,12 +665,9 @@ function App() {
     offline: "Backend tidak aktif",
   }[status];
 
-  const isDiseasedResult = Boolean(result?.treatment?.is_diseased);
-  const isWarningResult = Boolean(
-    result && (result.isNonLeaf || result.belowThreshold || result.isAmbiguous),
-  );
-  const indicatorVariant = isWarningResult
-    ? "warn"
+  const isDiseasedResult = Boolean(!result?.isRejected && result?.treatment?.is_diseased);
+  const indicatorVariant = result?.isRejected
+    ? "rejected"
     : isDiseasedResult
       ? "disease"
       : "clear";
@@ -633,540 +698,631 @@ function App() {
       </aside>
 
       <main className="page-shell">
-      <header className="topbar">
-        <a className="brand" href="/" aria-label="CabaiSehat beranda">
-          <span className="brand-mark"><Leaf size={19} /></span>
-          <span>cabai<span className="brand-accent">sehat</span></span>
-        </a>
-        <div className={`service-status ${status}`} role="status">
-          <span className="status-dot" />{statusText}
-        </div>
-      </header>
-
-      {activePage === "prediction" ? (
-        <>
-      <section className="hero">
-        <div className="hero-copy">
-          <div className="eyebrow"><Sparkles size={14} /> DETEKSI DAUN CABAI</div>
-          <h1>Lihat kondisi daun.<br /><span>Deteksi lebih awal.</span></h1>
-          <p>
-            Unggah foto atau gunakan kamera langsung untuk mengenali daun sehat, bercak bakteri,
-            bercak daun Cercospora, virus keriting, defisiensi nutrisi, atau embun tepung beserta saran penanganannya.
-          </p>
-          <div className="trust-note">
-            <ShieldCheck size={16} /> Didukung model {modelName} ({numClasses} kelas deteksi • ambang {defaultThreshold}%)
+        <header className="topbar">
+          <a className="brand" href="/" aria-label="CabaiSehat beranda">
+            <span className="brand-mark"><Leaf size={19} /></span>
+            <span>cabai<span className="brand-accent">sehat</span></span>
+          </a>
+          <div className={`service-status ${status}`} role="status">
+            <span className="status-dot" />{statusText}
           </div>
-        </div>
-        <div className="hero-art" aria-hidden="true">
-          <div className="leaf leaf-one" /><div className="leaf leaf-two" /><div className="leaf leaf-three" />
-          <div className="hero-scan"><Leaf size={42} /><span /></div>
-          <div className="art-spark">✳</div>
-        </div>
-      </section>
+        </header>
 
-      {status === "missing-model" && (
-        <div className="setup-notice" role="status">
-          <CircleAlert size={18} />
-          <div>
-            <b>Model belum tersedia</b>
-            <p>
-              Letakkan <code>model_daun_cabai_final.keras</code> dan <code>model_metadata.json</code>{" "}
-              di <code>hasil/model/</code> lalu mulai ulang backend.
-            </p>
-          </div>
-        </div>
-      )}
-      {status === "offline" && (
-        <div className="setup-notice" role="alert">
-          <CircleAlert size={18} />
-          <div className="setup-notice-body">
-            <b>Backend belum aktif atau sedang memuat model</b>
-            <p>
-              Pastikan terminal backend menjalankan <code>python app.py</code> di folder{" "}
-              <code>Machine-Learning\backend</code> (proses muat TensorFlow awal butuh ~10 detik; halaman ini akan tersambung otomatis).
-            </p>
-          </div>
-          <button type="button" className="retry-health-btn" onClick={checkHealth}>
-            <RefreshCw size={13} /> Cek ulang
-          </button>
-        </div>
-      )}
-
-      <section className="workspace">
-        <div className="analysis-card">
-          <div className="section-heading-row">
-            <div className="section-heading">
-              <div className="heading-icon"><Leaf size={19} /></div>
-              <div><h2>Deteksi kondisi daun</h2><p>Unggah gambar atau ambil foto langsung dari kamera.</p></div>
-            </div>
-            <div className="mode-switch" role="tablist" aria-label="Metode input gambar">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={inputMode === "upload"}
-                className={`mode-tab ${inputMode === "upload" ? "active" : ""}`}
-                onClick={() => handleSwitchMode("upload")}
-              >
-                <Upload size={14} /> Unggah
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={inputMode === "camera"}
-                className={`mode-tab ${inputMode === "camera" ? "active" : ""}`}
-                onClick={() => handleSwitchMode("camera")}
-              >
-                <Camera size={14} /> Kamera
-              </button>
-            </div>
-          </div>
-
-          <form onSubmit={analyze}>
-            <input
-              ref={inputRef}
-              className="sr-only"
-              id="leaf-image"
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={(event) => selectFile(event.target.files?.[0], false)}
-            />
-            <input
-              ref={mobileCaptureRef}
-              className="sr-only"
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(event) => selectFile(event.target.files?.[0], true)}
-            />
-
-            {preview ? (
-              <div className="crop-editor">
-                <div className="crop-stage-outer">
-                  <div
-                    ref={cropViewportRef}
-                    className={`crop-viewport ${isPanning ? "panning" : ""}`}
-                    onPointerDown={handleCropPointerDown}
-                    onPointerMove={handleCropPointerMove}
-                    onPointerUp={handleCropPointerEnd}
-                    onPointerCancel={handleCropPointerEnd}
-                  >
-                    <img
-                      ref={cropImgRef}
-                      src={preview}
-                      alt="Area crop daun cabai"
-                      style={cropImgStyle}
-                      onLoad={handleCropImageLoad}
-                      draggable={false}
-                    />
-                    <div className="crop-grid" aria-hidden="true">
-                      <span />
-                      <span />
-                      <span />
-                      <span />
-                    </div>
-                  </div>
-
-                  <div className="preview-actions">
-                    {(capturedFromCamera || inputMode === "camera") && (
-                      <button
-                        type="button"
-                        className="retake-button"
-                        onClick={retakePhoto}
-                      >
-                        <RefreshCw size={13} /> Foto ulang
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="remove-button"
-                      onClick={clearFile}
-                      aria-label="Hapus gambar"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-
-                  <div className="preview-label">
-                    {capturedFromCamera ? <Camera size={13} /> : <Crop size={13} />} {file?.name}
-                  </div>
-                </div>
-
-                <div className="crop-toolbar">
-                  <div className="crop-hint">
-                    <Move size={13} />
-                    <span>Geser &amp; perbesar foto agar permukaan daun memenuhi kotak 1:1</span>
-                  </div>
-                  <div className="crop-controls-row">
-                    <button
-                      type="button"
-                      className="crop-icon-btn"
-                      onClick={() => adjustZoom(-0.2)}
-                      disabled={cropZoom <= MIN_ZOOM}
-                      aria-label="Perkecil"
-                      title="Perkecil"
-                    >
-                      <ZoomOut size={15} />
-                    </button>
-                    <input
-                      className="crop-zoom-slider"
-                      type="range"
-                      min={MIN_ZOOM}
-                      max={MAX_ZOOM}
-                      step="0.05"
-                      value={cropZoom}
-                      onChange={(event) => setCropZoom(Number(event.target.value))}
-                      aria-label="Perbesaran crop"
-                    />
-                    <button
-                      type="button"
-                      className="crop-icon-btn"
-                      onClick={() => adjustZoom(0.2)}
-                      disabled={cropZoom >= MAX_ZOOM}
-                      aria-label="Perbesar"
-                      title="Perbesar"
-                    >
-                      <ZoomIn size={15} />
-                    </button>
-                    <span className="crop-zoom-value">{cropZoom.toFixed(1)}×</span>
-                    <button
-                      type="button"
-                      className="crop-reset-btn"
-                      onClick={resetCropState}
-                      disabled={cropZoom === 1 && cropOffset.x === 0 && cropOffset.y === 0}
-                    >
-                      <RotateCcw size={13} /> Reset
-                    </button>
-                  </div>
+        {activePage === "prediction" ? (
+          <>
+            <section className="hero">
+              <div className="hero-copy">
+                <div className="eyebrow"><Sparkles size={14} /> DETEKSI DAUN CABAI</div>
+                <h1>Lihat kondisi daun.<br /><span>Deteksi lebih awal.</span></h1>
+                <p>
+                  Unggah foto atau gunakan kamera langsung untuk mengenali daun sehat, bercak bakteri,
+                  bercak daun Cercospora, virus keriting, defisiensi nutrisi, atau embun tepung beserta saran penanganannya.
+                </p>
+                <div className="trust-note">
+                  <ShieldCheck size={16} /> Model {modelName} ({numClasses} kelas • ambang confidence {defaultThreshold}% • TTA {ttaMinAgreement}/{ttaVariants.length} variasi)
                 </div>
               </div>
-            ) : inputMode === "camera" ? (
-              <div className="camera-wrap">
-                {cameraActive ? (
-                  <>
-                    <video
-                      ref={videoRef}
-                      className={`camera-video ${facingMode === "user" ? "mirrored" : ""}`}
-                      autoPlay
-                      playsInline
-                      muted
-                    />
-                    <div className="camera-frame-guide" aria-hidden="true" />
-                    <div className="camera-topbar">
-                      <span className="camera-live-pill">
-                        <i /> Kamera aktif
-                      </span>
-                      <div className="camera-top-actions">
-                        <button
-                          type="button"
-                          className="camera-icon-btn"
-                          onClick={handleFlipCamera}
-                          title="Ganti kamera depan/belakang"
-                          aria-label="Ganti kamera"
-                        >
-                          <RefreshCw size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          className="camera-icon-btn"
-                          onClick={() => handleSwitchMode("upload")}
-                          title="Tutup kamera"
-                          aria-label="Tutup kamera"
-                        >
-                          <X size={16} />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="camera-controls">
-                      <button
-                        type="button"
-                        className="shutter-button"
-                        onClick={capturePhoto}
-                      >
-                        <Camera size={17} /> Ambil foto daun
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div className="camera-placeholder">
-                    <span className="upload-icon"><Camera size={21} /></span>
-                    <b>{cameraStarting ? "Membuka kamera..." : "Kamera belum aktif"}</b>
-                    <small>Arahkan kamera ke satu helai daun cabai dengan cahaya cukup</small>
-                    {!cameraStarting && (
-                      <div className="camera-placeholder-actions">
-                        <button
-                          type="button"
-                          className="camera-start-btn"
-                          onClick={() => startCamera(facingMode)}
-                        >
-                          <Camera size={15} /> Nyalakan kamera
-                        </button>
-                        <button
-                          type="button"
-                          className="camera-fallback-btn"
-                          onClick={() => mobileCaptureRef.current?.click()}
-                        >
-                          Kamera perangkat
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+              <div className="hero-art" aria-hidden="true">
+                <div className="leaf leaf-one" /><div className="leaf leaf-two" /><div className="leaf leaf-three" />
+                <div className="hero-scan"><Leaf size={42} /><span /></div>
+                <div className="art-spark">✳</div>
               </div>
-            ) : (
-              <label
-                className={`upload-zone ${dragging ? "dragging" : ""}`}
-                htmlFor="leaf-image"
-                onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  setDragging(false);
-                  selectFile(event.dataTransfer.files?.[0], false);
-                }}
-              >
-                <span className="upload-icon"><Upload size={21} /></span>
-                <b>Pilih foto daun cabai</b>
-                <small>seret gambar ke sini atau buka kamera langsung</small>
-                <div className="upload-quick-actions">
-                  <span className="upload-cta-chip"><Upload size={13} /> Pilih file</span>
-                  <button
-                    type="button"
-                    className="camera-cta-chip"
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      handleSwitchMode("camera");
-                    }}
-                  >
-                    <Camera size={13} /> Buka kamera
-                  </button>
+            </section>
+
+            {status === "missing-model" && (
+              <div className="setup-notice" role="status">
+                <CircleAlert size={18} />
+                <div>
+                  <b>Model belum tersedia</b>
+                  <p>
+                    Letakkan <code>model_daun_cabai_final.keras</code> dan <code>model_metadata.json</code>{" "}
+                    di <code>hasil/model/</code> lalu mulai ulang backend.
+                  </p>
                 </div>
-                <em>JPG, PNG, atau WebP • maks. 10 MB</em>
-              </label>
+              </div>
+            )}
+            {status === "offline" && (
+              <div className="setup-notice" role="alert">
+                <CircleAlert size={18} />
+                <div className="setup-notice-body">
+                  <b>Backend belum aktif atau sedang memuat model</b>
+                  <p>
+                    Pastikan terminal backend menjalankan <code>python app.py</code> di folder{" "}
+                    <code>Machine-Learning\backend</code> (proses muat TensorFlow &amp; ResNet50 awal butuh ~10–15 detik; halaman ini akan tersambung otomatis).
+                  </p>
+                </div>
+                <button type="button" className="retry-health-btn" onClick={checkHealth}>
+                  <RefreshCw size={13} /> Cek ulang
+                </button>
+              </div>
             )}
 
-            {error && <div className="error-message"><CircleAlert size={16} />{error}</div>}
-            <button className="analyze-button" type="submit" disabled={!file || loading || !modelReady}>
-              {loading ? "Mendeteksi..." : "Deteksi kondisi daun"} <Leaf size={17} />
-            </button>
-          </form>
-
-          {result && (
-            <section className="result-panel" aria-live="polite">
-              <div className="result-topline">
-                <span className={`result-indicator ${indicatorVariant}`}>
-                  {indicatorVariant === "clear" ? <Check size={17} /> : <CircleAlert size={17} />}
-                </span>
-                <div>
-                  <span className="result-kicker">
-                    {result.isAmbiguous
-                      ? `HASIL MERAGUKAN • SELISIH TOP-2 ≤ ${result.top2MarginThreshold}%`
-                      : result.isNonLeaf
-                        ? `DITOLAK • ${result.rawLabel}`
-                        : result.belowThreshold
-                          ? `KEYAKINAN RENDAH (< ${result.confidenceThreshold}%) • ${result.rawLabel}`
-                          : `TERVERIFIKASI • ${result.rawLabel}`}
-                  </span>
-                  <h3>{result.label}</h3>
-                </div>
-                <span className={`result-score ${indicatorVariant}`}>
-                  {result.probability.toFixed(2)}%
-                </span>
-              </div>
-
-              {result.isAmbiguous && (
-                <div className="threshold-note">
-                  <CircleAlert size={14} />
-                  <span>
-                    Kemungkinan {result.ranked[0].label} atau {result.ranked[1].label}
-                    {" "}({result.ranked[0].probability}% vs {result.ranked[1].probability}%).
-                    Selisihnya {result.topTwoMargin}% sehingga model belum bisa memastikan satu kelas.
-                    Ambil foto lebih fokus; saran penanganan ditahan sampai hasil lebih jelas.
-                  </span>
-                </div>
-              )}
-              {result.isNonLeaf && !result.isAmbiguous && (
-                <div className="threshold-note">
-                  <CircleAlert size={14} />
-                  <span>
-                    Gambar terdeteksi bukan daun cabai. Coba perbesar (<i>zoom</i>) kotak crop tepat ke permukaan daun untuk membuang latar belakang, lalu deteksi ulang.
-                  </span>
-                </div>
-              )}
-              {!result.isNonLeaf && !result.isAmbiguous && result.belowThreshold && (
-                <div className="threshold-note">
-                  <CircleAlert size={14} />
-                  <span>
-                    Keyakinan model di bawah ambang {result.confidenceThreshold}%. Pastikan kecocokan gejala di lapangan sebelum memberikan perlakuan/obat.
-                  </span>
-                </div>
-              )}
-
-              <div className="result-bars">
-                {result.ranked.map((item, idx) => {
-                  const isWarnBar =
-                    item.raw_label === (result.rejectClass || "Non_Leaf") ||
-                    (idx === 0 && isWarningResult);
-                  return (
-                    <div
-                      className={`result-bar ${isWarnBar ? "warn" : ""}`}
-                      key={item.raw_label || item.label}
-                    >
-                      <span title={item.raw_label}>{item.label}</span>
-                      <div>
-                        <i
-                          style={{
-                            width: `${item.probability}%`,
-                            ...(isWarnBar
-                              ? { background: "linear-gradient(90deg, #f59e0b, #d97706)" }
-                              : {}),
-                          }}
-                        />
-                      </div>
-                      <b>{item.probability.toFixed(1)}%</b>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {result.treatment && !result.isAmbiguous && (
-                <div className={`treatment-card ${result.treatment.is_diseased ? "diseased" : "healthy"}`}>
-                  <div className="treatment-header">
-                    <span className="treatment-icon">
-                      {result.treatment.is_diseased ? <Stethoscope size={17} /> : <ShieldCheck size={17} />}
-                    </span>
-                    <div>
-                      <span className="treatment-kicker">
-                        {result.treatment.is_diseased ? "REKOMENDASI PENGOBATAN & PENANGANAN" : "PEMELIHARAAN TANAMAN"}
-                      </span>
-                      <h4>{result.treatment.title}</h4>
-                    </div>
+            <section className="workspace">
+              <div className="analysis-card">
+                <div className="section-heading-row">
+                  <div className="section-heading">
+                    <div className="heading-icon"><Leaf size={19} /></div>
+                    <div><h2>Deteksi kondisi daun</h2><p>Unggah gambar atau ambil foto langsung dari kamera (crop persegi 1:1).</p></div>
                   </div>
+                  <div className="mode-switch" role="tablist" aria-label="Metode input gambar">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inputMode === "upload"}
+                      className={`mode-tab ${inputMode === "upload" ? "active" : ""}`}
+                      onClick={() => handleSwitchMode("upload")}
+                    >
+                      <Upload size={14} /> Unggah
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inputMode === "camera"}
+                      className={`mode-tab ${inputMode === "camera" ? "active" : ""}`}
+                      onClick={() => handleSwitchMode("camera")}
+                    >
+                      <Camera size={14} /> Kamera
+                    </button>
+                  </div>
+                </div>
 
-                  <p className="treatment-summary">
-                    <b>Penyebab &amp; gejala:</b> {result.treatment.cause}. {result.treatment.symptoms}
-                  </p>
+                <form onSubmit={analyze}>
+                  <input
+                    ref={inputRef}
+                    className="sr-only"
+                    id="leaf-image"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(event) => selectFile(event.target.files?.[0], false)}
+                  />
+                  <input
+                    ref={mobileCaptureRef}
+                    className="sr-only"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(event) => selectFile(event.target.files?.[0], true)}
+                  />
 
-                  {result.treatment.active_ingredients && (
-                    <div className="active-ingredient-box">
-                      <FlaskConical size={15} />
-                      <div>
-                        <span>Bahan aktif / nutrisi anjuran</span>
-                        <b>{result.treatment.active_ingredients}</b>
-                      </div>
-                    </div>
-                  )}
+                  {preview ? (
+                    <div className="crop-editor">
+                      <div className="crop-stage-outer">
+                        <div
+                          ref={cropViewportRef}
+                          className={`crop-viewport ${isPanning ? "panning" : ""}`}
+                          onPointerDown={handleCropPointerDown}
+                          onPointerMove={handleCropPointerMove}
+                          onPointerUp={handleCropPointerEnd}
+                          onPointerCancel={handleCropPointerEnd}
+                        >
+                          <img
+                            ref={cropImgRef}
+                            src={preview}
+                            alt="Area crop persegi 1:1 daun cabai"
+                            style={cropImgStyle}
+                            onLoad={handleCropImageLoad}
+                            draggable={false}
+                          />
+                          <div className="crop-grid" aria-hidden="true">
+                            <span />
+                            <span />
+                            <span />
+                            <span />
+                          </div>
+                        </div>
 
-                  <div className="treatment-steps">
-                    {result.treatment.steps.map((step, idx) => (
-                      <div className="treatment-step" key={step.title}>
-                        <span className="step-badge">{String(idx + 1).padStart(2, "0")}</span>
-                        <div>
-                          <b>{step.title}</b>
-                          <p>{step.detail}</p>
+                        <div className="preview-actions">
+                          {(capturedFromCamera || inputMode === "camera") && (
+                            <button
+                              type="button"
+                              className="retake-button"
+                              onClick={retakePhoto}
+                            >
+                              <RefreshCw size={13} /> Foto ulang
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="remove-button"
+                            onClick={clearFile}
+                            aria-label="Hapus gambar"
+                          >
+                            <X size={16} />
+                          </button>
+                        </div>
+
+                        <div className="preview-label">
+                          {capturedFromCamera ? <Camera size={13} /> : <Crop size={13} />} {file?.name} • 1:1
                         </div>
                       </div>
-                    ))}
-                  </div>
 
-                  {result.treatment.prevention && (
-                    <div className="treatment-prevention">
-                      <b>Pencegahan lanjutan:</b> {result.treatment.prevention}
-                    </div>
-                  )}
-
-                  {result.treatment.references?.length > 0 && (
-                    <div className="treatment-references">
-                      <div className="references-heading">
-                        <BookOpen size={13} />
-                        <span>Sumber Literatur (Jurnal &amp; E-Book)</span>
+                      <div className="crop-toolbar">
+                        <div className="crop-hint">
+                          <Move size={13} />
+                          <span>Kotak crop persegi (1:1): biarkan di tengah untuk center-crop standar atau geser &amp; zoom fokus ke satu daun</span>
+                        </div>
+                        <div className="crop-controls-row">
+                          <button
+                            type="button"
+                            className="crop-icon-btn"
+                            onClick={() => adjustZoom(-0.2)}
+                            disabled={cropZoom <= MIN_ZOOM}
+                            aria-label="Perkecil"
+                            title="Perkecil"
+                          >
+                            <ZoomOut size={15} />
+                          </button>
+                          <input
+                            className="crop-zoom-slider"
+                            type="range"
+                            min={MIN_ZOOM}
+                            max={MAX_ZOOM}
+                            step="0.05"
+                            value={cropZoom}
+                            onChange={(event) => setCropZoom(Number(event.target.value))}
+                            aria-label="Perbesaran crop"
+                          />
+                          <button
+                            type="button"
+                            className="crop-icon-btn"
+                            onClick={() => adjustZoom(0.2)}
+                            disabled={cropZoom >= MAX_ZOOM}
+                            aria-label="Perbesar"
+                            title="Perbesar"
+                          >
+                            <ZoomIn size={15} />
+                          </button>
+                          <span className="crop-zoom-value">{cropZoom.toFixed(1)}×</span>
+                          <button
+                            type="button"
+                            className="crop-reset-btn"
+                            onClick={resetCropState}
+                            disabled={cropZoom === 1 && cropOffset.x === 0 && cropOffset.y === 0}
+                          >
+                            <RotateCcw size={13} /> Reset
+                          </button>
+                        </div>
                       </div>
-                      <ul className="references-list">
-                        {result.treatment.references.map((ref) => (
-                          <li key={ref.citation} className="reference-item">
-                            <span
-                              className={`ref-badge ${ref.type === "Jurnal" ? "journal" : "ebook"}`}
-                            >
-                              {ref.type}
-                            </span>
-                            <div className="reference-body">
-                              <span>{ref.citation}</span>
-                              {ref.url && (
-                                <a
-                                  href={ref.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="reference-link"
-                                >
-                                  {ref.label || "Buka sumber"} <ExternalLink size={11} />
-                                </a>
-                              )}
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
                     </div>
+                  ) : inputMode === "camera" ? (
+                    <div className="camera-wrap">
+                      {cameraActive ? (
+                        <>
+                          <video
+                            ref={videoRef}
+                            className={`camera-video ${facingMode === "user" ? "mirrored" : ""}`}
+                            autoPlay
+                            playsInline
+                            muted
+                          />
+                          <div className="camera-frame-guide" aria-hidden="true" />
+                          <div className="camera-topbar">
+                            <span className="camera-live-pill">
+                              <i /> Kamera aktif
+                            </span>
+                            <div className="camera-top-actions">
+                              <button
+                                type="button"
+                                className="camera-icon-btn"
+                                onClick={handleFlipCamera}
+                                title="Ganti kamera depan/belakang"
+                                aria-label="Ganti kamera"
+                              >
+                                <RefreshCw size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                className="camera-icon-btn"
+                                onClick={() => handleSwitchMode("upload")}
+                                title="Tutup kamera"
+                                aria-label="Tutup kamera"
+                              >
+                                <X size={16} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="camera-controls">
+                            <button
+                              type="button"
+                              className="shutter-button"
+                              onClick={capturePhoto}
+                            >
+                              <Camera size={17} /> Ambil foto daun
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="camera-placeholder">
+                          <span className="upload-icon"><Camera size={21} /></span>
+                          <b>{cameraStarting ? "Membuka kamera..." : "Kamera belum aktif"}</b>
+                          <small>Arahkan kamera ke satu helai daun cabai memenuhi bingkai, cahaya cukup, dan tidak blur</small>
+                          {!cameraStarting && (
+                            <div className="camera-placeholder-actions">
+                              <button
+                                type="button"
+                                className="camera-start-btn"
+                                onClick={() => startCamera(facingMode)}
+                              >
+                                <Camera size={15} /> Nyalakan kamera
+                              </button>
+                              <button
+                                type="button"
+                                className="camera-fallback-btn"
+                                onClick={() => mobileCaptureRef.current?.click()}
+                              >
+                                Kamera perangkat
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <label
+                      className={`upload-zone ${dragging ? "dragging" : ""}`}
+                      htmlFor="leaf-image"
+                      onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+                      onDragLeave={() => setDragging(false)}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        setDragging(false);
+                        selectFile(event.dataTransfer.files?.[0], false);
+                      }}
+                    >
+                      <span className="upload-icon"><Upload size={21} /></span>
+                      <b>Pilih foto daun cabai</b>
+                      <small>Satu daun memenuhi bingkai • cahaya cukup • fokus tajam tidak blur</small>
+                      <div className="upload-quick-actions">
+                        <span className="upload-cta-chip"><Upload size={13} /> Pilih file</span>
+                        <button
+                          type="button"
+                          className="camera-cta-chip"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            handleSwitchMode("camera");
+                          }}
+                        >
+                          <Camera size={13} /> Buka kamera
+                        </button>
+                      </div>
+                      <em>JPG, PNG, atau WebP • maks. 10 MB</em>
+                    </label>
                   )}
+
+                  {error && <div className="error-message"><CircleAlert size={16} />{error}</div>}
+                  <button className="analyze-button" type="submit" disabled={!file || loading || !modelReady}>
+                    {loading ? "Menganalisis 4 variasi TTA..." : "Deteksi kondisi daun"} <Leaf size={17} />
+                  </button>
+                </form>
+
+                {result && (
+                  <section
+                    className={`result-panel ${result.isRejected ? "is-rejected" : ""}`}
+                    aria-live="polite"
+                  >
+                    <div className="result-topline">
+                      <span className={`result-indicator ${indicatorVariant}`}>
+                        {result.isRejected ? (
+                          <ShieldAlert size={18} />
+                        ) : indicatorVariant === "clear" ? (
+                          <Check size={17} />
+                        ) : (
+                          <CircleAlert size={17} />
+                        )}
+                      </span>
+                      <div className="result-headline-wrap">
+                        <span className={`result-kicker ${result.isRejected ? "rejected" : ""}`}>
+                          {result.isRejected
+                            ? "FOTO DITOLAK • TIDAK DAPAT DIDIAGNOSIS"
+                            : `DIAGNOSIS DITERIMA • ${result.rawLabel}`}
+                        </span>
+                        <h3>
+                          {result.isRejected
+                            ? "Foto bukan daun cabai atau kurang jelas, coba foto lagi"
+                            : result.label}
+                        </h3>
+                      </div>
+                      <div className="result-score-box">
+                        <span className="result-score-caption">Confidence</span>
+                        <span className={`result-score ${indicatorVariant}`}>
+                          {result.probability.toFixed(2)}%
+                        </span>
+                      </div>
+                    </div>
+
+                    {result.isRejected && (
+                      <div className="rejection-alert" role="alert">
+                        <CircleAlert size={16} />
+                        <div>
+                          <b>Mengapa foto ini ditolak?</b>
+                          <ul>
+                            {result.rejectionReasons.length > 0 ? (
+                              result.rejectionReasons.map((reason) => (
+                                <li key={reason}>{reason}</li>
+                              ))
+                            ) : (
+                              <li>
+                                Foto tidak memenuhi syarat verifikasi model (bukan daun cabai, confidence &lt; {result.confidenceThreshold}%, atau kesepakatan TTA &lt; {result.ttaMinAgreement}/{result.ttaTotal}).
+                              </li>
+                            )}
+                          </ul>
+                          <p>
+                            Sistem sengaja menahan diagnosis agar tidak salah menebak penyakit. Silakan ambil ulang foto dengan <b>satu helai daun cabai memenuhi kotak 1:1</b>, <b>cahaya cukup terang</b>, dan <b>tidak blur</b>, atau sesuaikan posisi <i>crop</i> tepat ke permukaan daun.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="result-meta-grid">
+                      <div className="result-meta-item">
+                        <span className="meta-label">Confidence Top-1</span>
+                        <b className={result.belowThreshold ? "text-warn" : ""}>
+                          {result.probability.toFixed(2)}%
+                        </b>
+                        <small>Ambang minimum ≥ {result.confidenceThreshold}%</small>
+                      </div>
+
+                      <div className="result-meta-item">
+                        <span className="meta-label">
+                          <Layers size={11} /> Kesepakatan TTA
+                        </span>
+                        <b className={result.lowTtaAgreement ? "text-warn" : ""}>
+                          {result.ttaSepakat} variasi
+                        </b>
+                        <small>Syarat minimal {result.ttaMinAgreement}/{result.ttaTotal} variasi sepakat</small>
+                      </div>
+
+                      {result.secondCandidate && (
+                        <div className="result-meta-item">
+                          <span className="meta-label">Kandidat Kelas Kedua</span>
+                          <b>
+                            {result.secondCandidate.label} ({result.secondCandidate.probability.toFixed(2)}%)
+                          </b>
+                          <small>
+                            {result.topTwoMargin !== null
+                              ? `Selisih ${result.topTwoMargin.toFixed(2)} poin dari urutan ke-1`
+                              : "Pembanding keraguan model"}
+                          </small>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="result-bars-section">
+                      <div className="result-bars-caption">
+                        {result.isRejected
+                          ? "Rincian skor mentah 7 kelas (bukan hasil diagnosis karena foto ditolak)"
+                          : "Distribusi probabilitas rata-rata 7 kelas (TTA 4 variasi: asli, flip H, flip V, zoom 90%)"}
+                      </div>
+                      <div className="result-bars">
+                        {result.ranked.map((item, idx) => {
+                          const isWarnBar =
+                            result.isRejected ||
+                            item.raw_label === (result.rejectClass || "Non_Leaf");
+                          return (
+                            <div
+                              className={`result-bar ${idx === 1 ? "second-rank" : ""}`}
+                              key={item.raw_label || item.label}
+                            >
+                              <span title={item.raw_label}>
+                                {item.label}
+                                {idx === 1 ? " (ke-2)" : ""}
+                              </span>
+                              <div>
+                                <i
+                                  style={{
+                                    width: `${item.probability}%`,
+                                    ...(isWarnBar && idx === 0
+                                      ? { background: "linear-gradient(90deg, #dc6843, #b5472a)" }
+                                      : idx === 1
+                                        ? { background: "#8aa393" }
+                                        : {}),
+                                  }}
+                                />
+                              </div>
+                              <b>{item.probability.toFixed(1)}%</b>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {!result.isRejected && result.treatment && (
+                      <div className={`treatment-card ${result.treatment.is_diseased ? "diseased" : "healthy"}`}>
+                        <div className="treatment-header">
+                          <span className="treatment-icon">
+                            {result.treatment.is_diseased ? <Stethoscope size={17} /> : <ShieldCheck size={17} />}
+                          </span>
+                          <div>
+                            <span className="treatment-kicker">
+                              {result.treatment.is_diseased ? "REKOMENDASI PENGOBATAN & PENANGANAN" : "PEMELIHARAAN TANAMAN"}
+                            </span>
+                            <h4>{result.treatment.title}</h4>
+                          </div>
+                        </div>
+
+                        <p className="treatment-summary">
+                          <b>Penyebab &amp; gejala:</b> {result.treatment.cause}. {result.treatment.symptoms}
+                        </p>
+
+                        {result.treatment.active_ingredients && (
+                          <div className="active-ingredient-box">
+                            <FlaskConical size={15} />
+                            <div>
+                              <span>Bahan aktif / nutrisi anjuran</span>
+                              <b>{result.treatment.active_ingredients}</b>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="treatment-steps">
+                          {result.treatment.steps.map((step, idx) => (
+                            <div className="treatment-step" key={step.title}>
+                              <span className="step-badge">{String(idx + 1).padStart(2, "0")}</span>
+                              <div>
+                                <b>{step.title}</b>
+                                <p>{step.detail}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {result.treatment.prevention && (
+                          <div className="treatment-prevention">
+                            <b>Pencegahan lanjutan:</b> {result.treatment.prevention}
+                          </div>
+                        )}
+
+                        {result.treatment.references?.length > 0 && (
+                          <div className="treatment-references">
+                            <div className="references-heading">
+                              <BookOpen size={13} />
+                              <span>Sumber Literatur (Jurnal &amp; E-Book)</span>
+                            </div>
+                            <ul className="references-list">
+                              {result.treatment.references.map((ref) => (
+                                <li key={ref.citation} className="reference-item">
+                                  <span
+                                    className={`ref-badge ${ref.type === "Jurnal" ? "journal" : "ebook"}`}
+                                  >
+                                    {ref.type}
+                                  </span>
+                                  <div className="reference-body">
+                                    <span>{ref.citation}</span>
+                                    {ref.url && (
+                                      <a
+                                        href={ref.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="reference-link"
+                                      >
+                                        {ref.label || "Buka sumber"} <ExternalLink size={11} />
+                                      </a>
+                                    )}
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <p className="disclaimer">
+                      <b>Catatan penting:</b> Hasil deteksi ini bukan diagnosis ahli maupun pengganti uji laboratorium fitopatologi. Pastikan kesesuaian gejala di kebun dan konsultasikan dengan penyuluh pertanian sebelum aplikasi pestisida.
+                    </p>
+                  </section>
+                )}
+              </div>
+
+              <aside className="guide-card">
+                <div className="guide-header"><span className="guide-icon"><ShieldCheck size={18} /></span><h2>Petunjuk memotret daun</h2></div>
+                <div className="photo-tip">
+                  <span>01</span>
+                  <div>
+                    <b>Satu daun memenuhi bingkai</b>
+                    <p>Posisikan satu helai daun cabai memenuhi kotak persegi (1:1); buang latar belakang tanah, pot, atau daun lain yang bertumpuk.</p>
+                  </div>
                 </div>
-              )}
-
-              <p className="disclaimer">
-                Prediksi dan saran pengobatan adalah panduan awal budidaya. Gunakan pestisida sesuai dosis label dan perhatikan masa tunggu panen.
-              </p>
+                <div className="photo-tip">
+                  <span>02</span>
+                  <div>
+                    <b>Cahaya cukup &amp; merata</b>
+                    <p>Ambil foto pada pencahayaan terang alami; hindari bayangan gelap tebal maupun pantulan silau berlebih.</p>
+                  </div>
+                </div>
+                <div className="photo-tip">
+                  <span>03</span>
+                  <div>
+                    <b>Fokus tajam, tidak blur</b>
+                    <p>Pegang kamera dengan stabil hingga bercak, warna klorosis, atau tulang daun terlihat tajam dan tidak kabur.</p>
+                  </div>
+                </div>
+                <div className="guide-caution">
+                  <CircleAlert size={16} />
+                  <p>
+                    <b>Bukan diagnosis ahli:</b> Hasil prediksi model ({modelName}) merupakan alat bantu pengamatan awal di lapangan, bukan diagnosis ahli perlindungan tanaman. Foto otomatis ditolak bila bukan daun cabai, confidence &lt; {defaultThreshold}%, atau kesepakatan TTA &lt; {ttaMinAgreement}/{ttaVariants.length}.
+                  </p>
+                </div>
+              </aside>
             </section>
-          )}
-        </div>
 
-        <aside className="guide-card">
-          <div className="guide-header"><span className="guide-icon"><ShieldCheck size={18} /></span><h2>Cara mengambil foto</h2></div>
-          <div className="photo-tip"><span>01</span><div><b>Ambil dari dekat</b><p>Penuhi bingkai kamera dengan permukaan daun.</p></div></div>
-          <div className="photo-tip"><span>02</span><div><b>Gunakan cahaya baik</b><p>Hindari bayangan tebal dan pencahayaan gelap.</p></div></div>
-          <div className="photo-tip"><span>03</span><div><b>Satu daun utama</b><p>Gunakan fitur crop 1:1 untuk membuang latar belakang yang ramai atau objek selain daun.</p></div></div>
-          <div className="guide-caution"><CircleAlert size={16} /><p>Hasil dapat berbeda pada resolusi rendah, foto kabur, atau kondisi yang belum ada dalam data training.</p></div>
-        </aside>
-      </section>
+            {history.length > 0 && (
+              <section className="history-section">
+                <div className="history-heading">
+                  <div><h2>Riwayat deteksi</h2><p>{history.length} gambar dalam sesi ini</p></div>
+                  <button type="button" className="download-button" onClick={() => downloadCsv(history)}>
+                    <ArrowDownToLine size={16} /> Unduh CSV
+                  </button>
+                </div>
+                <div className="history-list">
+                  {history.map((item, index) => (
+                    <article className="history-row" key={item.id || `${item.timestamp}-${index}`}>
+                      {item.preview ? <img className="history-thumb" src={item.preview} alt="" /> : <span className="history-mark" />}
+                      <div className="history-comment">
+                        <p>{item.filename}</p>
+                        <span><Clock3 size={12} /> {item.timestamp} • TTA {item.ttaSepakat}</span>
+                      </div>
+                      <div className="history-prediction">
+                        <b className={item.isRejected ? "history-rejected-badge" : ""}>
+                          {item.isRejected ? "Ditolak (Foto kurang jelas / bukan daun)" : item.label}
+                        </b>
+                        <span>
+                          Confidence {item.probability.toFixed(2)}%
+                          {item.secondCandidate ? ` • Ke-2: ${item.secondCandidate.label} (${item.secondCandidate.probability.toFixed(1)}%)` : ""}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="history-delete-btn"
+                        onClick={() => removeHistoryItem(item.id)}
+                        aria-label={`Hapus ${item.filename} dari riwayat`}
+                        title="Hapus riwayat ini"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        ) : (
+          <ModelEvaluation
+            modelName={modelName}
+            metrics={modelMetrics}
+            classes={classNames}
+            confidenceThreshold={defaultThreshold}
+            ttaMinAgreement={ttaMinAgreement}
+            ttaTotal={ttaVariants.length}
+            decisionRule={decisionRule}
+          />
+        )}
 
-      {history.length > 0 && (
-        <section className="history-section">
-          <div className="history-heading">
-            <div><h2>Riwayat deteksi</h2><p>{history.length} gambar dalam sesi ini</p></div>
-            <button type="button" className="download-button" onClick={() => downloadCsv(history)}>
-              <ArrowDownToLine size={16} /> Unduh CSV
-            </button>
-          </div>
-          <div className="history-list">
-            {history.map((item, index) => (
-              <article className="history-row" key={item.id || `${item.timestamp}-${index}`}>
-                {item.preview ? <img className="history-thumb" src={item.preview} alt="" /> : <span className="history-mark" />}
-                <div className="history-comment"><p>{item.filename}</p><span><Clock3 size={12} /> {item.timestamp}</span></div>
-                <div className="history-prediction"><b>{item.label}</b><span>{item.probability.toFixed(2)}%</span></div>
-                <button
-                  type="button"
-                  className="history-delete-btn"
-                  onClick={() => removeHistoryItem(item.id)}
-                  aria-label={`Hapus ${item.filename} dari riwayat`}
-                  title="Hapus riwayat ini"
-                >
-                  <Trash2 size={14} />
-                </button>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-        </>
-      ) : (
-        <ModelEvaluation
-          metrics={modelMetrics}
-          classes={classNames}
-          top2MarginThreshold={top2MarginThreshold}
-        />
-      )}
-
-      <footer className="footer">
-        <span>cabai<span className="brand-accent">sehat</span> <span className="footer-divider">/</span> Deteksi daun berbantuan ML ({modelName})</span>
-        <span className="footer-note">Hasil awal untuk membantu pengamatan tanaman.</span>
-      </footer>
+        <footer className="footer">
+          <span>cabai<span className="brand-accent">sehat</span> <span className="footer-divider">/</span> Deteksi daun berbantuan ML ({modelName})</span>
+          <span className="footer-note">Alat bantu pengamatan awal — bukan diagnosis ahli.</span>
+        </footer>
       </main>
     </div>
   );

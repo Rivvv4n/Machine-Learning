@@ -10,3 +10,4 @@ frontend/dist/
 .env
 .vscode/
 node_modules/
+*.zip

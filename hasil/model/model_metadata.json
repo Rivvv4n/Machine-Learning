@@ -1,5 +1,5 @@
 {
-  "model_architecture": "efficientnetb0",
+  "model_architecture": "resnet50",
   "input_size": [
     224,
     224,
@@ -25,17 +25,21 @@
   },
   "confidence_threshold": 0.65,
   "reject_class": "Non_Leaf",
-  "decision_rule": "DITOLAK jika kelas top-1 == reject_class ATAU confidence < confidence_threshold",
+  "decision_rule": "DITOLAK jika kelas top-1 == reject_class ATAU confidence < confidence_threshold ATAU kesepakatan TTA < tta_min_agreement",
   "preprocessing": {
     "exif_transpose": true,
     "transparent_png_to_white": true,
     "color_mode": "RGB",
-    "letterbox": true,
-    "letterbox_pad_color": [
-      255,
-      255,
-      255
+    "letterbox": false,
+    "center_crop_square": true,
+    "tta": true,
+    "tta_variants": [
+      "original",
+      "flip_h",
+      "flip_v",
+      "zoom_90"
     ],
+    "tta_min_agreement": 3,
     "resize": [
       224,
       224
@@ -43,16 +47,21 @@
     "interpolation": "bilinear",
     "pixel_scale": "0-255 float32, TANPA dibagi 255 (normalisasi sudah ada di dalam model)",
     "batch_dimension": true,
-    "catatan": "Aturan ini HARUS sama persis di aplikasi. Pada uji lapangan awal (sampel kecil), resize dipepetkan tanpa letterbox memberi hasil lebih buruk."
+    "catatan": "Crop persegi 1:1 (center crop / crop interaktif di web) tanpa bingkai putih letterbox, ditambah TTA 4 variasi ringan (asli, flip_h, flip_v, zoom 90%) untuk menstabilkan prediksi foto lapangan."
   },
-  "dibuat_pada": "2026-12-02T19:42:08",
+  "dibuat_pada": "2026-12-03T08:07:22",
+  "data_split": {
+    "train": 5084,
+    "val": 1016,
+    "test": 1017
+  },
   "evaluasi_test_set": {
-    "accuracy": 0.9381,
-    "macro_f1": 0.9347
+    "accuracy": 0.9558,
+    "macro_f1": 0.9527
   },
   "evaluasi_foto_lapangan": {
     "foto_berlabel": 8,
     "akurasi_sistem_pct": 87.5,
-    "catatan": "Jumlah foto sedikit; hanya indikasi kasar, bukan akurasi umum."
+    "catatan": "Evaluasi foto lapangan dengan Crop 1:1 + TTA 4 variasi."
   }
 }
